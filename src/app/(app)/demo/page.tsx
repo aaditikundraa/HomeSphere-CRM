@@ -1,0 +1,110 @@
+import Link from "next/link";
+import { requireSession } from "@/lib/auth";
+import { getCtx } from "@/lib/core";
+import { emailConfigured } from "@/lib/email";
+import { aiEnabled } from "@/lib/ai";
+import { SCENARIOS } from "@/lib/scenarios";
+import { TEAM_META } from "@/lib/engine/catalog";
+import { AutomationTag, Card, Chip, PageHeader } from "@/components/ui";
+import { resetClockAction, resetDemoAction, scenarioAction, setModeAction } from "../../actions";
+
+const GROUPS: { id: "marketing" | "sales" | "service" | "cross"; title: string; color: string }[] = [
+  { id: "marketing", title: "Marketing scenarios", color: TEAM_META.marketing.color },
+  { id: "sales", title: "Sales scenarios", color: TEAM_META.sales.color },
+  { id: "service", title: "Service scenarios", color: TEAM_META.service.color },
+  { id: "cross", title: "Cross-team & time", color: "#35619A" },
+];
+
+export default async function Demo() {
+  await requireSession();
+  const ctx = await getCtx();
+  return (
+    <div>
+      <PageHeader
+        title="Demo control panel"
+        subtitle="Each button plays a situation from the professor's brief through the real automations. Toggle Before / One HomeSphere to replay the same situation the old way."
+      />
+
+      <div className="mb-6 grid gap-4 lg:grid-cols-3">
+        <Card title="1 · Choose the mode">
+          <form action={setModeAction} className="flex gap-2 p-4">
+            <input type="hidden" name="back" value="/demo" />
+            <button name="mode" value="legacy" className={`flex-1 rounded-xl border-2 p-3 text-left ${ctx.mode === "legacy" ? "border-amber-500 bg-amber-50" : "border-line"}`}>
+              <div className="font-semibold text-amber-700">Before</div>
+              <div className="text-xs text-muted">HomeSphere today: no scoring, FIFO queue, broad campaigns</div>
+            </button>
+            <button name="mode" value="onesphere" className={`flex-1 rounded-xl border-2 p-3 text-left ${ctx.mode === "onesphere" ? "border-brand-indigo bg-[#f5f5fc]" : "border-line"}`}>
+              <div className="font-semibold text-brand-indigo">One HomeSphere</div>
+              <div className="text-xs text-muted">All 15 automations with human checkpoints</div>
+            </button>
+          </form>
+        </Card>
+        <Card title="2 · Demo clock">
+          <div className="space-y-3 p-4 text-sm">
+            <div>Today in the demo: <b>{ctx.now.toLocaleDateString("en-IN", { weekday: "long", day: "numeric", month: "long", timeZone: "Asia/Kolkata" })}</b> {ctx.offsetDays > 0 && <Chip tone="amber">+{ctx.offsetDays} days</Chip>}</div>
+            <div className="flex gap-2">
+              <form action={scenarioAction}><input type="hidden" name="id" value="ff-3" /><button className="btn-secondary btn-sm">+3 days</button></form>
+              <form action={scenarioAction}><input type="hidden" name="id" value="ff-7" /><button className="btn-secondary btn-sm">+7 days</button></form>
+              <form action={resetClockAction}><input type="hidden" name="back" value="/demo" /><button className="btn-ghost btn-sm">Back to today</button></form>
+            </div>
+            <p className="text-xs text-muted">Fast-forwarding runs the daily automations: quote follow-ups, stalled deals, dormant leads, churn scoring, renewals and offers.</p>
+          </div>
+        </Card>
+        <Card title="3 · Integrations & reset">
+          <div className="space-y-2 p-4 text-sm">
+            <div className="flex items-center justify-between">Email delivery {emailConfigured() ? <Chip tone="green">live SMTP</Chip> : <Chip tone="slate">in-app outbox</Chip>}</div>
+            <div className="flex items-center justify-between">AI (sentiment, bot, proposals) {aiEnabled() ? <Chip tone="green">Anthropic API</Chip> : <Chip tone="slate">rule-based</Chip>}</div>
+            <div className="flex items-center justify-between">WhatsApp <Chip tone="slate">simulated</Chip></div>
+            <form action={resetDemoAction} className="flex items-center gap-2 border-t border-line pt-3">
+              <input type="hidden" name="back" value="/demo" />
+              <label className="flex items-center gap-1.5 text-xs"><input type="checkbox" required /> I want to reset</label>
+              <button className="btn-danger btn-sm ml-auto">Reset demo data</button>
+            </form>
+            <p className="text-[11px] text-muted">Restores all demo customers, deals and tickets. Team accounts are kept.</p>
+          </div>
+        </Card>
+      </div>
+
+      <div className="mb-6 rounded-2xl border border-line bg-white p-5">
+        <div className="text-sm font-semibold">Suggested 7-minute presentation flow</div>
+        <ol className="mt-2 grid gap-1.5 text-sm text-[#46455f] md:grid-cols-2">
+          <li>1. <b>Before</b> mode → “Run Cases 1–4 together” → show the FIFO queue.</li>
+          <li>2. Switch to <b>One HomeSphere</b> → reset → run Cases 1–4 again → queue reorders (P1 lock first).</li>
+          <li>3. “Guide download vs ₹2 lakh consultation” → Marketing hub scores + MQL handoff.</li>
+          <li>4. “₹3 lakh small-business enquiry” → Sales routing log + approval.</li>
+          <li>5. “Sumidha complains…” → Customer 360: hold, renewal held, deal paused.</li>
+          <li>6. Launch the camera campaign → see Sumidha suppressed in the preview.</li>
+          <li>7. “Resolve Sumidha's complaint” → hold lifted, renewal with goodwill, referral ask.</li>
+          <li>8. Fast-forward 7 days → churn, warranty → Care, quote follow-ups. End on Brief coverage.</li>
+        </ol>
+      </div>
+
+      <div className="grid gap-6 lg:grid-cols-2">
+        {GROUPS.map((g) => (
+          <Card key={g.id} title={<span style={{ color: g.color }}>{g.title}</span>} accent={g.color}>
+            <ul className="divide-y divide-line">
+              {SCENARIOS.filter((s) => s.team === g.id && !s.id.startsWith("ff-")).map((s) => (
+                <li key={s.id} className="flex items-center gap-3 px-5 py-3">
+                  <div className="min-w-0 flex-1">
+                    <div className="text-sm font-semibold">{s.title}</div>
+                    <div className="mt-0.5 flex flex-wrap items-center gap-1 text-xs text-muted">
+                      {s.brief}
+                      {s.automations.map((k) => <AutomationTag key={k} k={k} />)}
+                    </div>
+                  </div>
+                  <form action={scenarioAction}>
+                    <input type="hidden" name="id" value={s.id} />
+                    <button className="btn-primary btn-sm whitespace-nowrap">▶ Run</button>
+                  </form>
+                </li>
+              ))}
+            </ul>
+          </Card>
+        ))}
+      </div>
+      <p className="mt-6 text-center text-xs text-muted">
+        Tip: change a demo customer's email to a real inbox on their <Link href="/customers" className="underline">Customer 360</Link> page to receive the automated emails live during the presentation.
+      </p>
+    </div>
+  );
+}

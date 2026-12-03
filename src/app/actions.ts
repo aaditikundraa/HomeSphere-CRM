@@ -1,0 +1,426 @@
+"use server";
+
+import { revalidatePath } from "next/cache";
+import { redirect } from "next/navigation";
+import bcrypt from "bcryptjs";
+import { z } from "zod";
+import { and, eq, inArray } from "drizzle-orm";
+import { db, schema } from "@/db";
+import { createSession, destroySession, getSession, requireSession, requireTeam, canAct } from "@/lib/auth";
+import { clearFlagCache, getCtx, logActivity, sendMessage, setSetting } from "@/lib/core";
+import * as E from "@/lib/engine";
+import { runScenario } from "@/lib/scenarios";
+import { resetAndSeed } from "@/lib/seed";
+import { CATALOG_BY_KEY } from "@/lib/engine/catalog";
+import type { Stage } from "@/lib/engine/scoring";
+
+function back(form: FormData, fallback = "/") {
+  const b = String(form.get("back") ?? fallback);
+  return b.startsWith("/") ? b.split("?")[0] : fallback;
+}
+
+function withParam(path: string, key: string, val: string) {
+  return `${path}?${key}=${encodeURIComponent(val.slice(0, 300))}`;
+}
+
+async function act(path: string, fn: () => Promise<string | void>): Promise<never> {
+  let msg = "Done";
+  let err: string | null = null;
+  try {
+    msg = (await fn()) || "Done";
+  } catch (e) {
+    err = e instanceof Error ? e.message : String(e);
+  }
+  revalidatePath("/", "layout");
+  redirect(err ? withParam(path, "err", err) : withParam(path, "flash", msg));
+}
+
+/* ───────── Auth ───────── */
+export async function loginAction(_: unknown, form: FormData) {
+  const email = String(form.get("email") ?? "").trim().toLowerCase();
+  const password = String(form.get("password") ?? "");
+  const [u] = await db.select().from(schema.users).where(eq(schema.users.email, email));
+  if (!u || !(await bcrypt.compare(password, u.passwordHash))) return { error: "Incorrect email or password." };
+  await createSession({ userId: u.id, name: u.name, email: u.email, team: u.team, repId: u.repId });
+  redirect(u.team === "manager" ? "/" : `/${u.team}`);
+}
+
+const RegisterSchema = z.object({
+  name: z.string().trim().min(2, "Please enter your name"),
+  email: z.string().trim().toLowerCase().email("Please enter a valid email"),
+  password: z.string().min(6, "Password must be at least 6 characters"),
+  team: z.enum(["marketing", "sales", "service"]),
+  city: z.string().optional(),
+});
+
+export async function registerAction(_: unknown, form: FormData) {
+  const parsed = RegisterSchema.safeParse(Object.fromEntries(form));
+  if (!parsed.success) return { error: parsed.error.issues[0].message };
+  const { name, email, password, team, city } = parsed.data;
+  const [exists] = await db.select().from(schema.users).where(eq(schema.users.email, email));
+  if (exists) return { error: "An account with this email already exists — please sign in." };
+  let repId: number | null = null;
+  if (team === "sales") {
+    const [rep] = await db
+      .insert(schema.reps)
+      .values({ name, role: "field", city: city || "Delhi NCR", expertise: ["camera", "smart_lock"], conversionRate: 0.25, capacity: 60, maxDealValue: 200000 })
+      .returning();
+    repId = rep.id;
+  }
+  const [u] = await db.insert(schema.users).values({ name, email, passwordHash: await bcrypt.hash(password, 10), team, repId }).returning();
+  await createSession({ userId: u.id, name: u.name, email: u.email, team: u.team, repId: u.repId });
+  redirect(`/${team}?flash=${encodeURIComponent(`Welcome to One HomeSphere, ${name.split(" ")[0]}!`)}`);
+}
+
+export async function logoutAction() {
+  await destroySession();
+  redirect("/login");
+}
+
+/* ───────── Demo controls ───────── */
+export async function setModeAction(form: FormData) {
+  await requireSession();
+  const mode = form.get("mode") === "legacy" ? "legacy" : "onesphere";
+  await act(back(form), async () => {
+    await setSetting("mode", mode);
+    return mode === "legacy" ? "Switched to LEGACY mode — HomeSphere before the project." : "Switched to ONE HOMESPHERE mode — automations active.";
+  });
+}
+
+export async function resetDemoAction(form: FormData) {
+  await requireSession();
+  await act(back(form, "/demo"), async () => {
+    await resetAndSeed({ includeUsers: false });
+    return "Demo data reset. Registered accounts were kept.";
+  });
+}
+
+export async function resetClockAction(form: FormData) {
+  await requireSession();
+  await act(back(form, "/demo"), async () => {
+    await setSetting("clock_offset_days", "0");
+    return "Clock reset to today.";
+  });
+}
+
+export async function scenarioAction(form: FormData) {
+  await requireSession();
+  const id = String(form.get("id"));
+  let link = "/demo";
+  let message = "";
+  let err: string | null = null;
+  try {
+    const r = await runScenario(id);
+    message = r.message;
+    link = r.link ?? "/demo";
+  } catch (e) {
+    err = e instanceof Error ? e.message : String(e);
+  }
+  revalidatePath("/", "layout");
+  redirect(err ? withParam("/demo", "err", err) : `${link}?flash=${encodeURIComponent(message)}`);
+}
+
+export async function toggleAutomationAction(form: FormData) {
+  const key = String(form.get("key"));
+  const def = CATALOG_BY_KEY[key];
+  await act(back(form, "/automations"), async () => {
+    await requireTeam(def.team);
+    const [row] = await db.select().from(schema.automations).where(eq(schema.automations.key, key));
+    const enabled = !(row?.enabled ?? true);
+    await db.insert(schema.automations).values({ key, enabled }).onConflictDoUpdate({ target: schema.automations.key, set: { enabled } });
+    clearFlagCache();
+    return `${key} ${def.name} ${enabled ? "enabled" : "paused"}.`;
+  });
+}
+
+/* ───────── Marketing ───────── */
+export async function newEnquiryAction(form: FormData) {
+  await act(back(form, "/marketing"), async () => {
+    await requireTeam("marketing");
+    const ctx = await getCtx();
+    const f = Object.fromEntries(form) as Record<string, string>;
+    if (!f.name || !f.email || !f.phone) throw new Error("Name, email and phone are required.");
+    const r = await E.createEnquiry(ctx, {
+      name: f.name,
+      email: f.email,
+      phone: f.phone,
+      city: f.city,
+      segment: f.segment as "A",
+      propertyType: f.propertyType || "Apartment",
+      homeOwner: f.homeOwner === "on",
+      businessName: f.businessName || null,
+      source: f.source,
+      enquiry: f.enquiry,
+      productInterest: f.productInterest,
+      budget: f.budget ? Number(f.budget) : null,
+      partnerName: f.partnerName || null,
+    });
+    const [lead] = await db.select().from(schema.leads).where(eq(schema.leads.id, r.leadId));
+    return `Enquiry captured${r.isExisting ? " (recognised existing customer)" : ""} — score ${lead.score}, stage: ${lead.stage.toUpperCase()}.`;
+  });
+}
+
+export async function behaviourAction(form: FormData) {
+  await act(back(form), async () => {
+    await requireTeam("marketing");
+    const ctx = await getCtx();
+    const cid = Number(form.get("customerId"));
+    const page = String(form.get("page"));
+    const times = Math.max(1, Math.min(10, Number(form.get("times") ?? 1)));
+    const type = page.startsWith("email") ? "email_open" : page.startsWith("ad") ? "ad_click" : "page_view";
+    await E.trackBehaviour(ctx, cid, type, page, times);
+    return `Recorded ${times} × ${page}. Lead re-scored.`;
+  });
+}
+
+export async function previewCampaignAction(input: { name: string; product: string; segments: string[]; message: string; channel: "email" | "whatsapp" }) {
+  await requireTeam("marketing");
+  const ctx = await getCtx();
+  return E.runCampaign(ctx, input, true);
+}
+
+export async function launchCampaignAction(form: FormData) {
+  await act("/marketing/campaigns", async () => {
+    await requireTeam("marketing");
+    const ctx = await getCtx();
+    const segments = form.getAll("segments").map(String);
+    if (!segments.length) throw new Error("Choose at least one segment.");
+    const r = await E.runCampaign(
+      ctx,
+      { name: String(form.get("name")), product: String(form.get("product")), segments, message: String(form.get("message")), channel: form.get("channel") === "whatsapp" ? "whatsapp" : "email" },
+      false,
+    );
+    return `Campaign sent: ${r.counts.send} sent · ${r.counts.personalise} personalised · ${r.counts.suppress} suppressed.`;
+  });
+}
+
+export async function pullLeadAction(form: FormData) {
+  await act(back(form, "/marketing"), async () => {
+    const s = await requireSession();
+    if (!canAct(s, "marketing") && !canAct(s, "sales")) throw new Error("Only Marketing or Sales can hand off leads.");
+    const ctx = await getCtx();
+    await E.handoffMql(ctx, Number(form.get("leadId")));
+    return "Lead handed to Sales.";
+  });
+}
+
+/* ───────── Sales ───────── */
+export async function acceptLeadAction(form: FormData) {
+  await act(back(form, "/sales"), async () => {
+    const s = await requireTeam("sales");
+    const ctx = await getCtx();
+    const id = Number(form.get("leadId"));
+    await db.update(schema.leads).set({ stage: "accepted" }).where(eq(schema.leads.id, id));
+    const [lead] = await db.select().from(schema.leads).where(eq(schema.leads.id, id));
+    await logActivity(ctx, { customerId: lead.customerId, team: "sales", type: "mql_accepted", title: `MQL accepted by ${s.name}`, automationKey: "M5" });
+    return "Lead accepted.";
+  });
+}
+
+export async function rejectLeadAction(form: FormData) {
+  await act(back(form, "/sales"), async () => {
+    const s = await requireTeam("sales");
+    const reason = String(form.get("reason") ?? "").trim();
+    if (!reason) throw new Error("Please give a reason — Marketing uses it to improve scoring.");
+    await E.rejectLead(await getCtx(), Number(form.get("leadId")), reason, s.name);
+    return "Lead returned to Marketing with your reason.";
+  });
+}
+
+export async function stageAction(form: FormData) {
+  await act(back(form, "/sales"), async () => {
+    const s = await requireTeam("sales");
+    const stage = String(form.get("stage")) as Stage;
+    await E.changeStage(await getCtx(), Number(form.get("dealId")), stage, s.name, String(form.get("lostReason") ?? "") || undefined);
+    return `Moved to ${stage.replace("_", " ")}.`;
+  });
+}
+
+export async function proposalAction(form: FormData) {
+  await act(back(form, "/sales"), async () => {
+    await requireTeam("sales");
+    const r = await E.generateProposal(await getCtx(), Number(form.get("dealId")));
+    return r.by === "ai" ? "Proposal drafted with generative AI — review before sending." : "Proposal drafted from the smart template — review before sending.";
+  });
+}
+
+export async function sendQuoteAction(form: FormData) {
+  await act(back(form, "/sales"), async () => {
+    const s = await requireTeam("sales");
+    await E.sendQuote(await getCtx(), Number(form.get("dealId")), s.name, String(form.get("text") ?? "") || undefined);
+    return "Quotation emailed to the customer (valid 14 days). Follow-up cadence started.";
+  });
+}
+
+export async function discountAction(form: FormData) {
+  await act(back(form, "/sales"), async () => {
+    const s = await requireTeam("sales");
+    const pct = Number(form.get("pct"));
+    if (!(pct > 0 && pct <= 40)) throw new Error("Discount must be between 1% and 40%.");
+    await E.requestDiscount(await getCtx(), Number(form.get("dealId")), pct, s.name);
+    return pct <= 10 ? `${pct}% discount auto-approved.` : `${pct}% discount sent to the sales manager for approval.`;
+  });
+}
+
+export async function logCallAction(form: FormData) {
+  await act(back(form, "/sales"), async () => {
+    const s = await requireTeam("sales");
+    await E.logContact(await getCtx(), Number(form.get("dealId")), String(form.get("note") ?? "Call made"), s.name);
+    return "Call logged — pipeline updated automatically.";
+  });
+}
+
+export async function nbaAction(form: FormData) {
+  await act(back(form, "/sales"), async () => {
+    const s = await requireTeam("sales");
+    const accept = form.get("decision") === "accept";
+    const note = String(form.get("note") ?? "");
+    if (!accept && !note.trim()) throw new Error("Please give a reason for overriding — it helps improve recommendations.");
+    await E.decideNba(await getCtx(), Number(form.get("dealId")), accept, note, s.name);
+    return accept ? "Recommendation accepted and executed." : "Recommendation overridden — your reason was logged.";
+  });
+}
+
+export async function pinAction(form: FormData) {
+  await act(back(form, "/sales"), async () => {
+    await requireTeam("sales");
+    const id = Number(form.get("dealId"));
+    const [d] = await db.select().from(schema.deals).where(eq(schema.deals.id, id));
+    await db.update(schema.deals).set({ pinned: !d.pinned }).where(eq(schema.deals.id, id));
+    return d.pinned ? "Unpinned from Top 5." : "Pinned to Top 5.";
+  });
+}
+
+/* ───────── Service ───────── */
+export async function newTicketAction(form: FormData) {
+  await act(back(form, "/service"), async () => {
+    await requireTeam("service");
+    const f = Object.fromEntries(form) as Record<string, string>;
+    if (!f.customerId) throw new Error("Choose a customer.");
+    const t = await E.createTicket(await getCtx(), { customerId: Number(f.customerId), channel: f.channel, category: f.category, subject: f.subject, description: f.description || f.subject });
+    return `Ticket #${t.id} created → ${t.priority} (${t.queue}).`;
+  });
+}
+
+export async function resolveTicketAction(form: FormData) {
+  await act(back(form, "/service"), async () => {
+    const s = await requireTeam("service");
+    const csat = form.get("csat") ? Number(form.get("csat")) : null;
+    await E.resolveTicket(await getCtx(), Number(form.get("ticketId")), csat, String(form.get("note") ?? "Resolved"), s.name);
+    return "Ticket resolved.";
+  });
+}
+
+export async function startTicketAction(form: FormData) {
+  await act(back(form, "/service"), async () => {
+    const s = await requireTeam("service");
+    const id = Number(form.get("ticketId"));
+    await db.update(schema.tickets).set({ status: "in_progress" }).where(and(eq(schema.tickets.id, id), inArray(schema.tickets.status, ["open"])));
+    const [t] = await db.select().from(schema.tickets).where(eq(schema.tickets.id, id));
+    await logActivity(await getCtx(), { customerId: t.customerId, team: "service", type: "ticket", title: `Ticket #${id} picked up by ${s.name}` });
+    return "You now own this ticket.";
+  });
+}
+
+export async function overridePriorityAction(form: FormData) {
+  await act(back(form, "/service"), async () => {
+    const s = await requireTeam("service");
+    const reason = String(form.get("reason") ?? "").trim();
+    if (!reason) throw new Error("Give a reason for the override.");
+    await E.overridePriority(await getCtx(), Number(form.get("ticketId")), String(form.get("priority")) as "P1", reason, s.name);
+    return "Priority overridden.";
+  });
+}
+
+export async function deviceOfflineAction(form: FormData) {
+  await act(back(form), async () => {
+    await requireTeam("service");
+    const t = await E.deviceOffline(await getCtx(), Number(form.get("deviceId")));
+    return t ? `Proactive ticket #${t.id} created.` : "Device marked offline (legacy: nobody alerted).";
+  });
+}
+
+export async function apptMissedAction(form: FormData) {
+  await act(back(form), async () => {
+    await requireTeam("service");
+    await E.appointmentMissed(await getCtx(), Number(form.get("appointmentId")));
+    return "Visit marked as missed — recovery workflow ran.";
+  });
+}
+
+export async function apptDoneAction(form: FormData) {
+  await act(back(form), async () => {
+    await requireTeam("service");
+    const id = Number(form.get("appointmentId"));
+    await db.update(schema.appointments).set({ status: "completed" }).where(eq(schema.appointments.id, id));
+    const [a] = await db.select().from(schema.appointments).where(eq(schema.appointments.id, id));
+    await logActivity(await getCtx(), { customerId: a.customerId, team: "service", type: "appointment", title: `${a.type.replace("_", " ")} completed by ${a.technician}` });
+    return "Visit marked complete.";
+  });
+}
+
+export async function chatAction(input: { customerId: number; sessionId: string; message: string }) {
+  await requireSession();
+  const msg = input.message.trim().slice(0, 500);
+  if (!msg) return;
+  await E.chatTurn(await getCtx(), input.customerId, input.sessionId, msg);
+  revalidatePath("/service/chat");
+}
+
+/* ───────── Customer 360 ───────── */
+export async function sendCustomerMessageAction(form: FormData) {
+  await act(back(form), async () => {
+    const s = await requireSession();
+    const ctx = await getCtx();
+    const body = String(form.get("body") ?? "").trim();
+    if (!body) throw new Error("Write a message first.");
+    const channel = String(form.get("channel")) as "email" | "whatsapp";
+    const res = await sendMessage(ctx, { customerId: Number(form.get("customerId")), channel, subject: String(form.get("subject") ?? "") || "A message from HomeSphere", body, sentBy: `${s.name} (${s.team})` });
+    return res?.status === "sent" ? "Email delivered to the customer's inbox." : res?.status === "failed" ? `Email failed: ${res.statusNote}` : `Message recorded (${res?.statusNote ?? res?.status}).`;
+  });
+}
+
+export async function updateContactAction(form: FormData) {
+  await act(back(form), async () => {
+    await requireSession();
+    const email = String(form.get("email") ?? "").trim().toLowerCase();
+    if (!z.string().email().safeParse(email).success) throw new Error("Enter a valid email address.");
+    await db
+      .update(schema.customers)
+      .set({ name: String(form.get("name")).trim(), email, phone: String(form.get("phone")).trim(), consentMarketing: form.get("consent") === "on" })
+      .where(eq(schema.customers.id, Number(form.get("customerId"))));
+    return "Contact details updated.";
+  });
+}
+
+export async function newBranchAction(form: FormData) {
+  await act(back(form), async () => {
+    await requireSession();
+    await E.newBranch(await getCtx(), Number(form.get("customerId")), String(form.get("city") ?? "new location"));
+    return "New-branch opportunity sent to Sales.";
+  });
+}
+
+/* ───────── Approvals & notifications ───────── */
+export async function decideApprovalAction(form: FormData) {
+  await act(back(form, "/approvals"), async () => {
+    const s = await requireSession();
+    const id = Number(form.get("id"));
+    const [a] = await db.select().from(schema.approvals).where(eq(schema.approvals.id, id));
+    if (!a) throw new Error("Approval not found.");
+    if (!canAct(s, a.team)) throw new Error(`Only the ${a.team} team (or a manager) can decide this.`);
+    const approve = form.get("decision") === "approve";
+    const note = String(form.get("note") ?? "");
+    if (!approve && !note.trim()) throw new Error("Please give a reason for overriding.");
+    await E.decideApproval(await getCtx(), id, approve, note, s.name);
+    return approve ? "Approved — automation continued." : "Overridden — your decision was recorded.";
+  });
+}
+
+export async function markNotificationsReadAction() {
+  const s = await getSession();
+  if (!s) return;
+  const teams = s.team === "manager" ? ["all", "manager", "marketing", "sales", "service"] : ["all", s.team];
+  await db.update(schema.notifications).set({ read: true }).where(inArray(schema.notifications.team, teams));
+  revalidatePath("/", "layout");
+}

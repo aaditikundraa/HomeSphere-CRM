@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="180 170 940 945" role="img" aria-label="HomeSphere">
+  <defs>
+    <linearGradient id="hsg" gradientUnits="userSpaceOnUse" x1="0" y1="187" x2="0" y2="1100">
+      <stop offset="0" stop-color="#5C2F8C"/>
+      <stop offset="0.36" stop-color="#31318C"/>
+      <stop offset="0.5" stop-color="#35619A"/>
+      <stop offset="0.64" stop-color="#4A97A9"/>
+      <stop offset="0.74" stop-color="#54B5B0"/>
+      <stop offset="1" stop-color="#54B5B0"/>
+    </linearGradient>
+  </defs>
+  <g fill="none" stroke="url(#hsg)">
+    <g stroke-width="50" stroke-linejoin="miter">
+      <path d="M305 470 L650 218 L995 470"/>
+      <path d="M392 468 L392 907 L557 907 L557 754"/>
+      <path d="M908 468 L908 907 L743 907 L743 621"/>
+      <path d="M392 907 L300 999"/>
+      <path d="M908 907 L1000 999"/>
+    </g>
+    <g stroke-width="38">
+      <circle cx="262" cy="505" r="53"/>
+      <circle cx="1038" cy="505" r="53"/>
+      <circle cx="557" cy="703" r="53"/>
+      <circle cx="743" cy="570" r="53"/>
+      <circle cx="262" cy="1029" r="53"/>
+      <circle cx="1038" cy="1029" r="53"/>
+    </g>
+  </g>
+</svg>

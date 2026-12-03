@@ -1,0 +1,79 @@
+"use client";
+/* eslint-disable @next/next/no-img-element */
+import Link from "next/link";
+import { usePathname } from "next/navigation";
+import {
+  LayoutDashboard, Megaphone, Send, Briefcase, KanbanSquare, Headset, Bot, Truck, Users, Mail,
+  CheckCircle2, Workflow, ScrollText, FlaskConical, ClipboardCheck,
+} from "lucide-react";
+
+type Item = { href: string; label: string; icon: React.ElementType; badge?: number };
+type Group = { title: string; team?: string; color?: string; items: Item[] };
+
+export function Sidebar({ team, approvals }: { team: string; approvals: number }) {
+  const path = usePathname();
+  const groups: Group[] = [
+    { title: "", items: [{ href: "/", label: "Overview", icon: LayoutDashboard }] },
+    { title: "Marketing", team: "marketing", color: "#5C2F8C", items: [{ href: "/marketing", label: "Marketing hub", icon: Megaphone }, { href: "/marketing/campaigns", label: "Campaigns", icon: Send }] },
+    { title: "Sales", team: "sales", color: "#31318C", items: [{ href: "/sales", label: "Sales hub", icon: Briefcase }, { href: "/sales/pipeline", label: "Pipeline", icon: KanbanSquare }] },
+    { title: "Service", team: "service", color: "#3F9A96", items: [{ href: "/service", label: "Service hub", icon: Headset }, { href: "/service/chat", label: "WhatsApp bot", icon: Bot }, { href: "/service/visits", label: "Field visits", icon: Truck }] },
+    { title: "Shared", items: [{ href: "/customers", label: "Customer 360", icon: Users }, { href: "/inbox", label: "Message centre", icon: Mail }, { href: "/approvals", label: "Approvals", icon: CheckCircle2, badge: approvals }] },
+    { title: "Automation", items: [{ href: "/automations", label: "Automation studio", icon: Workflow }, { href: "/automations/log", label: "Automation log", icon: ScrollText }] },
+    { title: "Presentation", items: [{ href: "/demo", label: "Demo control panel", icon: FlaskConical }, { href: "/coverage", label: "Brief coverage", icon: ClipboardCheck }] },
+  ];
+  const isActive = (href: string) => (href === "/" ? path === "/" : path === href || (path.startsWith(href + "/") && !groups.some((g) => g.items.some((i) => i.href !== href && i.href.startsWith(href + "/") && path.startsWith(i.href)))));
+  return (
+    <aside className="sticky top-0 hidden h-screen w-64 shrink-0 flex-col border-r border-line bg-white lg:flex">
+      <Link href="/" className="flex items-center gap-2.5 px-5 py-5">
+        <img src="/logo.svg" alt="HomeSphere" className="h-9 w-9" />
+        <div>
+          <div className="text-[17px] font-bold leading-none tracking-tight">HomeSphere</div>
+          <div className="mt-1 text-[10px] font-semibold uppercase tracking-[0.18em] text-muted">One HomeSphere CRM</div>
+        </div>
+      </Link>
+      <nav className="flex-1 space-y-4 overflow-y-auto px-3 pb-6">
+        {groups.map((g, i) => (
+          <div key={i}>
+            {g.title && (
+              <div className="mb-1 flex items-center justify-between px-2 text-[10px] font-bold uppercase tracking-[0.14em]" style={{ color: g.color ?? "#8a89a3" }}>
+                {g.title}
+                {g.team && g.team === team && <span className="rounded-full px-1.5 py-0.5 text-[9px] normal-case tracking-normal text-white" style={{ background: g.color }}>your team</span>}
+              </div>
+            )}
+            {g.items.map((it) => {
+              const active = isActive(it.href);
+              const Icon = it.icon;
+              return (
+                <Link
+                  key={it.href}
+                  href={it.href}
+                  className={`group flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-sm transition ${active ? "bg-[#ececf8] font-semibold text-brand-indigo" : "text-[#46455f] hover:bg-canvas"}`}
+                >
+                  <Icon size={17} strokeWidth={active ? 2.3 : 1.8} style={{ color: active ? g.color ?? "#31318C" : undefined }} />
+                  <span className="flex-1">{it.label}</span>
+                  {!!it.badge && <span className="rounded-full bg-amber-500 px-1.5 text-[11px] font-bold text-white">{it.badge}</span>}
+                </Link>
+              );
+            })}
+          </div>
+        ))}
+      </nav>
+    </aside>
+  );
+}
+
+export function MobileNav() {
+  const links = [
+    ["/", "Overview"], ["/marketing", "Marketing"], ["/sales", "Sales"], ["/service", "Service"], ["/customers", "Customers"],
+    ["/approvals", "Approvals"], ["/automations", "Automations"], ["/demo", "Demo"], ["/coverage", "Coverage"],
+  ];
+  return (
+    <div className="flex gap-1 overflow-x-auto border-b border-line bg-white px-3 py-2 lg:hidden">
+      {links.map(([h, l]) => (
+        <Link key={h} href={h} className="whitespace-nowrap rounded-lg px-2.5 py-1.5 text-xs font-medium text-ink hover:bg-canvas">
+          {l}
+        </Link>
+      ))}
+    </div>
+  );
+}

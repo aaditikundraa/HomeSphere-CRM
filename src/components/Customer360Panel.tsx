@@ -1,0 +1,57 @@
+import Link from "next/link";
+import { and, eq, gte, inArray } from "drizzle-orm";
+import { db, schema } from "@/db";
+import { DAY, inr } from "@/lib/core";
+import { PRODUCT_LABELS, STAGE_LABEL, type Stage } from "@/lib/engine/scoring";
+import { Card, Chip, SegmentBadge, fmtDate } from "./ui";
+
+/** The "complete relationship" view the brief says agents are missing. */
+export async function Customer360Panel({ customerId, now }: { customerId: number; now: Date }) {
+  const [c] = await db.select().from(schema.customers).where(eq(schema.customers.id, customerId));
+  if (!c) return null;
+  const since30 = new Date(now.getTime() - 30 * DAY);
+  const [complaints, deals, owner] = await Promise.all([
+    db.select().from(schema.tickets).where(and(eq(schema.tickets.customerId, c.id), eq(schema.tickets.isComplaint, true), gte(schema.tickets.createdAt, since30))),
+    db.select().from(schema.deals).where(and(eq(schema.deals.customerId, c.id), inArray(schema.deals.stage, ["contact", "needs", "site_visit", "proposal", "negotiation"]))),
+    c.accountOwnerId ? db.select().from(schema.reps).where(eq(schema.reps.id, c.accountOwnerId)) : Promise.resolve([]),
+  ]);
+  const renewalDays = c.careRenewalDate ? Math.ceil((c.careRenewalDate.getTime() - now.getTime()) / DAY) : null;
+  const Row = ({ k, v, warn }: { k: string; v: React.ReactNode; warn?: boolean }) => (
+    <div className="flex items-start justify-between gap-3 py-1.5 text-sm">
+      <span className="text-muted">{k}</span>
+      <span className={`text-right font-medium ${warn ? "text-red-700" : ""}`}>{v}</span>
+    </div>
+  );
+  return (
+    <Card title="Customer 360" subtitle="Everything the agent needs, on one screen" accent="#35619A">
+      <div className="px-5 py-3">
+        <div className="mb-2 flex flex-wrap items-center gap-1.5">
+          <Link href={`/customers/${c.id}`} className="font-semibold hover:text-brand-indigo">{c.businessName ?? c.name}</Link>
+          <SegmentBadge s={c.segment} />
+          {c.serviceHold && <Chip tone="red">service hold</Chip>}
+        </div>
+        <Row k="Lifetime spend" v={inr(c.lifetimeValue)} />
+        <Row k="Referrals made" v={c.referralsCount} />
+        <Row k="Complaints (30 days)" v={complaints.length} warn={complaints.length >= 2} />
+        <Row k="HomeSphere Care" v={c.careStatus === "active" ? `Active · renews ${renewalDays != null && renewalDays >= 0 ? `in ${renewalDays} days` : fmtDate(c.careRenewalDate)}` : c.careStatus} warn={renewalDays != null && renewalDays >= 0 && renewalDays <= 15} />
+        <Row k="Products" v={c.products.map((p) => PRODUCT_LABELS[p] ?? p).join(", ") || "—"} />
+        <Row k="Last CSAT" v={c.lastCsat != null ? `${c.lastCsat}/10` : "—"} warn={c.lastCsat != null && c.lastCsat <= 6} />
+        <Row k="Churn risk" v={`${c.churnScore}/100`} warn={c.churnScore >= 50} />
+        <Row k="Account owner" v={owner[0]?.name ?? "—"} />
+        <div className="mt-2 rounded-lg bg-canvas p-2.5 text-xs">
+          <div className="font-semibold text-ink">Sales activity</div>
+          {deals.length ? (
+            deals.map((d) => (
+              <div key={d.id} className="mt-1">
+                <Link href={`/sales/deals/${d.id}`} className="hover:text-brand-indigo">{d.title}</Link> · {STAGE_LABEL[d.stage as Stage]} · {inr(d.value)}
+                {c.serviceHold && <span className="font-semibold text-amber-700"> — paused</span>}
+              </div>
+            ))
+          ) : (
+            <div className="mt-1 text-muted">No open sales opportunities.</div>
+          )}
+        </div>
+      </div>
+    </Card>
+  );
+}

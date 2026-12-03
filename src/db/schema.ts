@@ -1,0 +1,292 @@
+import {
+  pgTable,
+  serial,
+  text,
+  integer,
+  boolean,
+  timestamp,
+  jsonb,
+  doublePrecision,
+} from "drizzle-orm/pg-core";
+
+export type Team = "marketing" | "sales" | "service" | "manager";
+
+export const users = pgTable("users", {
+  id: serial("id").primaryKey(),
+  name: text("name").notNull(),
+  email: text("email").notNull().unique(),
+  passwordHash: text("password_hash").notNull(),
+  team: text("team").$type<Team>().notNull(),
+  repId: integer("rep_id"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+});
+
+export const settings = pgTable("settings", {
+  key: text("key").primaryKey(),
+  value: text("value").notNull(),
+});
+
+export const reps = pgTable("reps", {
+  id: serial("id").primaryKey(),
+  name: text("name").notNull(),
+  role: text("role").$type<"inside" | "field" | "enterprise" | "consultant">().notNull(),
+  city: text("city").notNull(),
+  expertise: jsonb("expertise").$type<string[]>().notNull().default([]),
+  conversionRate: doublePrecision("conversion_rate").notNull().default(0.2),
+  capacity: integer("capacity").notNull().default(60),
+  maxDealValue: integer("max_deal_value").notNull().default(100000),
+});
+
+export const customers = pgTable("customers", {
+  id: serial("id").primaryKey(),
+  name: text("name").notNull(),
+  email: text("email").notNull(),
+  phone: text("phone").notNull(),
+  city: text("city").notNull(),
+  segment: text("segment").$type<"A" | "B" | "C" | "D">().notNull(),
+  propertyType: text("property_type").notNull(),
+  homeOwner: boolean("home_owner").notNull().default(true),
+  businessName: text("business_name"),
+  locations: integer("locations").notNull().default(1),
+  status: text("status").$type<"prospect" | "customer">().notNull().default("prospect"),
+  lifetimeValue: integer("lifetime_value").notNull().default(0),
+  products: jsonb("products").$type<string[]>().notNull().default([]),
+  referralsCount: integer("referrals_count").notNull().default(0),
+  referredById: integer("referred_by_id"),
+  careStatus: text("care_status").$type<"none" | "active" | "expired">().notNull().default("none"),
+  careRenewalDate: timestamp("care_renewal_date"),
+  warrantyEndDate: timestamp("warranty_end_date"),
+  lastCsat: integer("last_csat"),
+  appUsageChange: integer("app_usage_change").notNull().default(0),
+  deviceUsageChange: integer("device_usage_change").notNull().default(0),
+  offerNonResponses: integer("offer_non_responses").notNull().default(0),
+  churnScore: integer("churn_score").notNull().default(0),
+  churnReasons: jsonb("churn_reasons").$type<string[]>().notNull().default([]),
+  serviceHold: boolean("service_hold").notNull().default(false),
+  serviceHoldReason: text("service_hold_reason"),
+  consentMarketing: boolean("consent_marketing").notNull().default(true),
+  accountOwnerId: integer("account_owner_id"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+});
+
+export const leads = pgTable("leads", {
+  id: serial("id").primaryKey(),
+  customerId: integer("customer_id").notNull(),
+  source: text("source").notNull(),
+  productInterest: text("product_interest").notNull(),
+  enquiry: text("enquiry").notNull().default(""),
+  budget: integer("budget"),
+  fitScore: integer("fit_score").notNull().default(0),
+  intentScore: integer("intent_score").notNull().default(0),
+  score: integer("score").notNull().default(0),
+  stage: text("stage")
+    .$type<"new" | "nurture" | "mql" | "accepted" | "rejected" | "converted">()
+    .notNull()
+    .default("new"),
+  nurtureTrack: text("nurture_track"),
+  partnerName: text("partner_name"),
+  rejectReason: text("reject_reason"),
+  assignedRepId: integer("assigned_rep_id"),
+  handoffPriority: text("handoff_priority"),
+  handoffSummary: text("handoff_summary"),
+  isExistingCustomer: boolean("is_existing_customer").notNull().default(false),
+  createdAt: timestamp("created_at").notNull(),
+  lastActivityAt: timestamp("last_activity_at").notNull(),
+});
+
+export const webEvents = pgTable("web_events", {
+  id: serial("id").primaryKey(),
+  customerId: integer("customer_id").notNull(),
+  type: text("type").notNull(),
+  detail: text("detail").notNull(),
+  createdAt: timestamp("created_at").notNull(),
+});
+
+export const deals = pgTable("deals", {
+  id: serial("id").primaryKey(),
+  customerId: integer("customer_id").notNull(),
+  leadId: integer("lead_id"),
+  repId: integer("rep_id"),
+  title: text("title").notNull(),
+  value: integer("value").notNull(),
+  stage: text("stage")
+    .$type<"contact" | "needs" | "site_visit" | "proposal" | "negotiation" | "won" | "lost">()
+    .notNull()
+    .default("contact"),
+  probability: integer("probability").notNull().default(10),
+  expectedClose: timestamp("expected_close"),
+  stageEnteredAt: timestamp("stage_entered_at").notNull(),
+  lastContactAt: timestamp("last_contact_at"),
+  quoteSentAt: timestamp("quote_sent_at"),
+  quoteExpiresAt: timestamp("quote_expires_at"),
+  discountPct: integer("discount_pct").notNull().default(0),
+  discountStatus: text("discount_status"),
+  lostReason: text("lost_reason"),
+  decisionMakers: jsonb("decision_makers").$type<string[]>().notNull().default([]),
+  consultantId: integer("consultant_id"),
+  siteVisitAt: timestamp("site_visit_at"),
+  recommendedBundle: text("recommended_bundle"),
+  proposalDraft: text("proposal_draft"),
+  nextBestAction: text("next_best_action"),
+  nbaReason: text("nba_reason"),
+  nbaStatus: text("nba_status"),
+  stalled: boolean("stalled").notNull().default(false),
+  pinned: boolean("pinned").notNull().default(false),
+  createdAt: timestamp("created_at").notNull(),
+});
+
+export const tickets = pgTable("tickets", {
+  id: serial("id").primaryKey(),
+  customerId: integer("customer_id").notNull(),
+  channel: text("channel").notNull(),
+  source: text("source").$type<"customer" | "telemetry" | "social" | "chatbot">().notNull().default("customer"),
+  category: text("category").notNull(),
+  subject: text("subject").notNull(),
+  description: text("description").notNull(),
+  priority: text("priority").$type<"P1" | "P2" | "P3" | "P4">().notNull().default("P3"),
+  priorityScore: integer("priority_score").notNull().default(0),
+  priorityReasons: jsonb("priority_reasons").$type<string[]>().notNull().default([]),
+  priorityOverridden: boolean("priority_overridden").notNull().default(false),
+  status: text("status")
+    .$type<"open" | "in_progress" | "escalated" | "resolved">()
+    .notNull()
+    .default("open"),
+  sentiment: text("sentiment").$type<"positive" | "neutral" | "negative" | "very_negative">().notNull().default("neutral"),
+  isComplaint: boolean("is_complaint").notNull().default(false),
+  queue: text("queue").notNull().default("General support"),
+  slaDueAt: timestamp("sla_due_at"),
+  createdAt: timestamp("created_at").notNull(),
+  resolvedAt: timestamp("resolved_at"),
+});
+
+export const devices = pgTable("devices", {
+  id: serial("id").primaryKey(),
+  customerId: integer("customer_id").notNull(),
+  type: text("type").notNull(),
+  location: text("location").notNull(),
+  status: text("status").$type<"online" | "offline" | "removed">().notNull().default("online"),
+  lastSeenAt: timestamp("last_seen_at").notNull(),
+});
+
+export const appointments = pgTable("appointments", {
+  id: serial("id").primaryKey(),
+  customerId: integer("customer_id").notNull(),
+  dealId: integer("deal_id"),
+  ticketId: integer("ticket_id"),
+  type: text("type").$type<"installation" | "site_visit" | "repair">().notNull(),
+  technician: text("technician").notNull(),
+  scheduledAt: timestamp("scheduled_at").notNull(),
+  status: text("status")
+    .$type<"scheduled" | "en_route" | "completed" | "missed" | "rescheduled">()
+    .notNull()
+    .default("scheduled"),
+  priority: boolean("priority").notNull().default(false),
+  createdAt: timestamp("created_at").notNull(),
+});
+
+export const communications = pgTable("communications", {
+  id: serial("id").primaryKey(),
+  customerId: integer("customer_id").notNull(),
+  channel: text("channel").$type<"email" | "whatsapp" | "call" | "in_app">().notNull(),
+  direction: text("direction").$type<"outbound" | "inbound">().notNull().default("outbound"),
+  subject: text("subject").notNull().default(""),
+  body: text("body").notNull(),
+  status: text("status")
+    .$type<"sent" | "delivered" | "logged" | "suppressed" | "failed">()
+    .notNull()
+    .default("logged"),
+  statusNote: text("status_note"),
+  automationKey: text("automation_key"),
+  sentBy: text("sent_by").notNull().default("Automation"),
+  mode: text("mode").notNull().default("onesphere"),
+  createdAt: timestamp("created_at").notNull(),
+});
+
+export const activities = pgTable("activities", {
+  id: serial("id").primaryKey(),
+  customerId: integer("customer_id").notNull(),
+  team: text("team").notNull(),
+  type: text("type").notNull(),
+  title: text("title").notNull(),
+  detail: text("detail").notNull().default(""),
+  automationKey: text("automation_key"),
+  mode: text("mode").notNull().default("onesphere"),
+  createdAt: timestamp("created_at").notNull(),
+});
+
+export const automations = pgTable("automations", {
+  key: text("key").primaryKey(),
+  enabled: boolean("enabled").notNull().default(true),
+});
+
+export type ConditionResult = { label: string; passed: boolean; value?: string };
+
+export const automationRuns = pgTable("automation_runs", {
+  id: serial("id").primaryKey(),
+  automationKey: text("automation_key").notNull(),
+  customerId: integer("customer_id"),
+  triggerEvent: text("trigger_event").notNull(),
+  conditions: jsonb("conditions").$type<ConditionResult[]>().notNull().default([]),
+  actions: jsonb("actions").$type<string[]>().notNull().default([]),
+  humanStep: text("human_step"),
+  outcome: text("outcome")
+    .$type<"executed" | "pending_approval" | "suppressed" | "skipped">()
+    .notNull(),
+  mode: text("mode").notNull().default("onesphere"),
+  createdAt: timestamp("created_at").notNull(),
+});
+
+export const approvals = pgTable("approvals", {
+  id: serial("id").primaryKey(),
+  automationKey: text("automation_key").notNull(),
+  customerId: integer("customer_id"),
+  team: text("team").notNull(),
+  kind: text("kind").notNull(),
+  refId: integer("ref_id"),
+  title: text("title").notNull(),
+  detail: text("detail").notNull(),
+  recommendation: text("recommendation").notNull(),
+  status: text("status").$type<"pending" | "approved" | "overridden">().notNull().default("pending"),
+  decidedBy: text("decided_by"),
+  decisionNote: text("decision_note"),
+  createdAt: timestamp("created_at").notNull(),
+  decidedAt: timestamp("decided_at"),
+});
+
+export const notifications = pgTable("notifications", {
+  id: serial("id").primaryKey(),
+  team: text("team").notNull(),
+  title: text("title").notNull(),
+  body: text("body").notNull(),
+  severity: text("severity").$type<"info" | "warning" | "critical" | "success">().notNull().default("info"),
+  link: text("link"),
+  read: boolean("read").notNull().default(false),
+  createdAt: timestamp("created_at").notNull(),
+});
+
+export const campaigns = pgTable("campaigns", {
+  id: serial("id").primaryKey(),
+  name: text("name").notNull(),
+  product: text("product").notNull(),
+  targetSegments: jsonb("target_segments").$type<string[]>().notNull(),
+  message: text("message").notNull(),
+  mode: text("mode").notNull(),
+  sentCount: integer("sent_count").notNull().default(0),
+  suppressedCount: integer("suppressed_count").notNull().default(0),
+  personalisedCount: integer("personalised_count").notNull().default(0),
+  createdAt: timestamp("created_at").notNull(),
+});
+
+export const onceFlags = pgTable("once_flags", {
+  key: text("key").primaryKey(),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+});
+
+export const chatMessages = pgTable("chat_messages", {
+  id: serial("id").primaryKey(),
+  sessionId: text("session_id").notNull(),
+  customerId: integer("customer_id").notNull(),
+  role: text("role").$type<"customer" | "bot" | "agent" | "system">().notNull(),
+  body: text("body").notNull(),
+  createdAt: timestamp("created_at").notNull(),
+});

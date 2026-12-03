@@ -1,0 +1,86 @@
+import { db, schema } from "@/db";
+import { eq } from "drizzle-orm";
+import { Ctx, DAY, getCtx, inr, logActivity, sendMessage, setSetting } from "../core";
+import { handoffMql, reengageDormant } from "./marketing";
+import { changeStage, reassignDeal, refreshDeal, salesDaily } from "./sales";
+import { serviceDaily } from "./service";
+
+export * from "./marketing";
+export * from "./sales";
+export * from "./service";
+
+export async function runDaily(ctx: Ctx) {
+  const reminders = await salesDaily(ctx);
+  const dormant = await reengageDormant(ctx);
+  const svc = await serviceDaily(ctx);
+  return { reminders, dormant, ...svc };
+}
+
+export async function fastForward(days: number) {
+  const ctx0 = await getCtx();
+  await setSetting("clock_offset_days", String(ctx0.offsetDays + days));
+  const ctx = await getCtx();
+  return runDaily(ctx);
+}
+
+export async function decideApproval(ctx: Ctx, approvalId: number, approve: boolean, note: string, by: string) {
+  const [a] = await db.select().from(schema.approvals).where(eq(schema.approvals.id, approvalId));
+  if (!a || a.status !== "pending") return;
+  await db
+    .update(schema.approvals)
+    .set({ status: approve ? "approved" : "overridden", decidedBy: by, decisionNote: note || null, decidedAt: ctx.now })
+    .where(eq(schema.approvals.id, approvalId));
+
+  const cid = a.customerId;
+  switch (a.kind) {
+    case "lead_borderline":
+      if (approve && a.refId) await handoffMql(ctx, a.refId);
+      break;
+    case "allocation":
+      if (!approve && a.refId) await reassignDeal(ctx, a.refId, by);
+      break;
+    case "discount":
+      if (a.refId) {
+        await db.update(schema.deals).set({ discountStatus: approve ? "approved" : "rejected", discountPct: approve ? undefined : 0 }).where(eq(schema.deals.id, a.refId));
+        await refreshDeal(ctx, a.refId);
+      }
+      break;
+    case "compensation":
+      if (cid)
+        await sendMessage(ctx, {
+          customerId: cid,
+          channel: "email",
+          subject: approve ? "A small apology from HomeSphere" : "Our apologies",
+          body: approve
+            ? "We know missed appointments are frustrating. We've added a ₹1,000 service credit and one extra month of HomeSphere Care to your account. Thank you for your patience."
+            : "We're sorry for the missed appointment. Your priority slot is confirmed.",
+          automationKey: "V3",
+          sentBy: by,
+        });
+      break;
+    case "growth_offer":
+      if (approve && cid)
+        await sendMessage(ctx, { customerId: cid, channel: "email", subject: a.title.split(":").pop()!.trim() + " — a suggestion from your account manager", body: a.detail, automationKey: "V5", sentBy: by });
+      break;
+    case "retention_call":
+    case "escalation_call":
+      if (cid && approve)
+        await sendMessage(ctx, { customerId: cid, channel: "call", subject: "Personal call", body: note || "Called the customer personally and agreed next steps.", automationKey: a.automationKey, sentBy: by });
+      break;
+    case "partner_reward":
+      if (approve && cid)
+        await sendMessage(ctx, { customerId: cid, channel: "whatsapp", body: "Thank you for recommending HomeSphere! Your reward has been credited.", automationKey: "M4", sentBy: by });
+      break;
+  }
+  if (cid)
+    await logActivity(ctx, {
+      customerId: cid,
+      team: a.team,
+      type: "approval",
+      title: `${approve ? "Approved" : "Overridden"}: ${a.title}`,
+      detail: `${by}${note ? ` — ${note}` : ""}`,
+      automationKey: a.automationKey,
+    });
+}
+
+export { changeStage, inr, DAY };
