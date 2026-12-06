@@ -104,6 +104,58 @@ export async function compareAction() {
   });
 }
 
+/* ───────── Email settings (manager only) ───────── */
+export async function saveEmailSettingsAction(form: FormData) {
+  await act("/demo", async () => {
+    await requireTeam("manager");
+    const { clearEmailCache, encryptSecret } = await import("@/lib/email");
+    const preset = String(form.get("preset") ?? "");
+    const host = (preset === "gmail" ? "smtp.gmail.com" : preset === "outlook" ? "smtp.office365.com" : String(form.get("host") ?? "")).trim();
+    const port = preset === "gmail" ? 465 : preset === "outlook" ? 587 : Number(form.get("port") || 465);
+    const user = String(form.get("user") ?? "").trim();
+    const pass = String(form.get("pass") ?? "").replace(/\s+/g, ""); // Gmail shows app passwords in groups of 4
+    const from = String(form.get("from") ?? "").trim();
+    const demoInbox = String(form.get("demoInbox") ?? "").trim().toLowerCase();
+    const email = z.string().email();
+    if (!host) throw new Error("Enter the SMTP server (or pick Gmail / Outlook).");
+    if (!email.safeParse(user).success) throw new Error("The login must be a full email address.");
+    if (demoInbox && !email.safeParse(demoInbox).success) throw new Error("The demo inbox must be an email address.");
+    if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("Port must be a number such as 465 or 587.");
+    const existing = await db.select().from(schema.settings).where(eq(schema.settings.key, "email_pass"));
+    if (!pass && !existing.length) throw new Error("Enter the password (for Gmail, an app password).");
+    await setSetting("email_host", host);
+    await setSetting("email_port", String(port));
+    await setSetting("email_user", user);
+    await setSetting("email_from", from || `HomeSphere <${user}>`);
+    await setSetting("email_demo_inbox", demoInbox);
+    if (pass) await setSetting("email_pass", encryptSecret(pass));
+    clearEmailCache();
+    return "Email settings saved. Use “Send test email” to check the login.";
+  });
+}
+
+export async function testEmailAction(form: FormData) {
+  await act("/demo", async () => {
+    const s = await requireTeam("manager");
+    const { sendTestEmail } = await import("@/lib/email");
+    const to = String(form.get("to") ?? "").trim() || s.email;
+    if (!z.string().email().safeParse(to).success) throw new Error("Enter a valid address for the test email.");
+    const r = await sendTestEmail(to);
+    if (r.status !== "sent") throw new Error(r.note);
+    return r.note;
+  });
+}
+
+export async function clearEmailSettingsAction() {
+  await act("/demo", async () => {
+    await requireTeam("manager");
+    const { EMAIL_KEYS, clearEmailCache } = await import("@/lib/email");
+    await db.delete(schema.settings).where(inArray(schema.settings.key, [...EMAIL_KEYS]));
+    clearEmailCache();
+    return "Email settings removed — messages go to the in-app outbox again.";
+  });
+}
+
 export async function resetClockAction(form: FormData) {
   await requireSession();
   await act(back(form, "/demo"), async () => {

@@ -1,6 +1,6 @@
 import { db, schema } from "@/db";
 import { and, desc, eq, gte, inArray, ne, sql } from "drizzle-orm";
-import { Ctx, ContactGuard, DAY, inr, isEnabled, loadContactGuard, logActivity, notify, once, recordRun, requestApproval, sendMessage } from "../core";
+import { Ctx, ContactGuard, DAY, inr, isEnabled, loadContactGuard, logActivity, notify, once, recordRun, requestApproval, sendMessage, flushBatch } from "../core";
 import { analyseSentiment, chatbotReply } from "../ai";
 import {
   AgentInfo,
@@ -454,6 +454,7 @@ export async function appointmentMissed(ctx: Ctx, appointmentId: number) {
 
 /** V5 + V3 reminders + legacy calendar messages — daily. */
 export async function serviceDaily(ctx: Ctx) {
+  await flushBatch();
   const customers = await db.select().from(schema.customers).where(eq(schema.customers.status, "customer"));
   const tickets = await db.select().from(schema.tickets);
   const devices = await db.select().from(schema.devices);

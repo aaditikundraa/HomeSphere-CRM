@@ -23,7 +23,7 @@ export default async function Inbox({ searchParams }: { searchParams: Promise<{ 
     <div>
       <PageHeader
         title="Message centre"
-        subtitle={`Every outbound message from every team and automation. ${emailConfigured() ? "Email is live: messages to real addresses are delivered." : "Email isn't configured, so messages are kept here in the outbox."} WhatsApp is simulated in-app.`}
+        subtitle={`Every outbound message from every team and automation. ${(await emailConfigured()) ? "Email is live: messages to real addresses are delivered." : "Email isn't configured, so messages are kept here in the outbox."} WhatsApp is simulated in-app.`}
       />
       <div className="mb-6 grid gap-4 sm:grid-cols-4">
         <Stat label="Messages (latest 300)" value={all.length} />

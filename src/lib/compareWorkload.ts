@@ -8,7 +8,7 @@
  */
 import { db, schema } from "@/db";
 import { and, asc, eq, inArray, isNull } from "drizzle-orm";
-import { Ctx, getCtx } from "./core";
+import { Ctx, flushBatch, getCtx } from "./core";
 import {
   appointmentMissed,
   changeStage,
@@ -105,6 +105,7 @@ export async function runComparisonPass() {
     if (c) await createEnquiry(ctx, { name: c.name, email: c.email, phone: c.phone, city: c.city, segment: c.segment, propertyType: c.propertyType, homeOwner: c.homeOwner, businessName: c.businessName, source: "Website", enquiry: "quote", productInterest: c.products.includes("smart_lock") ? "hub" : "smart_lock", budget: null });
   }
   // Human steps the automations ask for: the marketer reviews borderline leads, the manager confirms big allocations.
+  await flushBatch();
   const pending = await db.select().from(schema.approvals).where(and(eq(schema.approvals.status, "pending"), inArray(schema.approvals.kind, ["lead_borderline", "allocation"])));
   for (const a of pending) await decideApproval(ctx, a.id, true, "Confirmed", "Simulated manager");
 

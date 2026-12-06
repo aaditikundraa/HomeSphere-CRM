@@ -1,12 +1,12 @@
 import Link from "next/link";
 import { requireSession } from "@/lib/auth";
 import { getCtx } from "@/lib/core";
-import { emailConfigured } from "@/lib/email";
+import { emailStatus } from "@/lib/email";
 import { aiEnabled } from "@/lib/ai";
 import { SCENARIOS } from "@/lib/scenarios";
 import { TEAM_META } from "@/lib/engine/catalog";
 import { AutomationTag, Card, Chip, PageHeader, fmtOffset } from "@/components/ui";
-import { compareAction, resetClockAction, resetDemoAction, scenarioAction, setModeAction } from "../../actions";
+import { clearEmailSettingsAction, compareAction, resetClockAction, resetDemoAction, saveEmailSettingsAction, scenarioAction, setModeAction, testEmailAction } from "../../actions";
 
 const GROUPS: { id: "marketing" | "sales" | "service" | "cross"; title: string; color: string }[] = [
   { id: "marketing", title: "Marketing scenarios", color: TEAM_META.marketing.color },
@@ -17,8 +17,9 @@ const GROUPS: { id: "marketing" | "sales" | "service" | "cross"; title: string; 
 
 
 export default async function Demo() {
-  await requireSession();
-  const ctx = await getCtx();
+  const session = await requireSession();
+  const [ctx, mail] = await Promise.all([getCtx(), emailStatus()]);
+  const isManager = session.team === "manager";
   return (
     <div>
       <PageHeader
@@ -54,7 +55,8 @@ export default async function Demo() {
         </Card>
         <Card title="3 · Integrations & reset">
           <div className="space-y-2 p-4 text-sm">
-            <div className="flex items-center justify-between">Email delivery {emailConfigured() ? <Chip tone="green">live SMTP</Chip> : <Chip tone="slate">in-app outbox</Chip>}</div>
+            <div className="flex items-center justify-between">Email delivery {mail.configured ? <Chip tone="green">live SMTP</Chip> : <Chip tone="slate">in-app outbox</Chip>}</div>
+            <a href="#email" className="block text-xs text-brand-indigo underline">{mail.configured ? "Email settings" : "Add email details to send real emails →"}</a>
             <div className="flex items-center justify-between">AI (sentiment, bot, proposals) {aiEnabled() ? <Chip tone="green">Anthropic API</Chip> : <Chip tone="slate">rule-based</Chip>}</div>
             <div className="flex items-center justify-between">WhatsApp <Chip tone="slate">simulated</Chip></div>
             <form action={resetDemoAction} className="flex items-center gap-2 border-t border-line pt-3">
@@ -66,6 +68,69 @@ export default async function Demo() {
             <form action={compareAction} className="border-t border-line pt-3">
               <button className="btn-secondary btn-sm w-full">▶ Compare before vs after (resets data, ~5 s)</button>
             </form>
+          </div>
+        </Card>
+      </div>
+
+
+      <div id="email" className="mb-6 scroll-mt-20">
+        <Card title="4 · Email settings" accent="#31318C" subtitle={mail.configured ? `Live: sending from ${mail.user} via ${mail.host}${mail.source === "env" ? " (from environment variables)" : ""}` : "Not set up — every email is kept in the in-app outbox (Message centre)."}>
+          <div className="grid gap-6 p-5 lg:grid-cols-[1.4fr_1fr]">
+            {isManager ? (
+              <form action={saveEmailSettingsAction} className="grid gap-3 text-sm sm:grid-cols-2">
+                <label className="sm:col-span-2">
+                  <span className="mb-1 block text-xs font-semibold text-muted">Provider</span>
+                  <select name="preset" defaultValue={mail.host === "smtp.gmail.com" || !mail.host ? "gmail" : mail.host === "smtp.office365.com" ? "outlook" : "custom"} className="input w-full">
+                    <option value="gmail">Gmail (smtp.gmail.com, port 465)</option>
+                    <option value="outlook">Outlook / Microsoft 365 (smtp.office365.com, port 587)</option>
+                    <option value="custom">Other SMTP server (fill in host and port)</option>
+                  </select>
+                </label>
+                <label>
+                  <span className="mb-1 block text-xs font-semibold text-muted">SMTP host (other only)</span>
+                  <input name="host" defaultValue={mail.host} placeholder="smtp.example.org" className="input w-full" />
+                </label>
+                <label>
+                  <span className="mb-1 block text-xs font-semibold text-muted">Port (other only)</span>
+                  <input name="port" type="number" defaultValue={mail.port} className="input w-full" />
+                </label>
+                <label>
+                  <span className="mb-1 block text-xs font-semibold text-muted">Login email</span>
+                  <input name="user" type="email" required defaultValue={mail.user} placeholder="you@gmail.com" className="input w-full" />
+                </label>
+                <label>
+                  <span className="mb-1 block text-xs font-semibold text-muted">Password / app password</span>
+                  <input name="pass" type="password" autoComplete="new-password" placeholder={mail.hasPassword ? (mail.passwordUnreadable ? "Saved password can't be read — enter it again" : "•••••••• saved (leave blank to keep)") : "16-character app password"} className="input w-full" />
+                </label>
+                <label>
+                  <span className="mb-1 block text-xs font-semibold text-muted">“From” name (optional)</span>
+                  <input name="from" defaultValue={mail.from} placeholder="HomeSphere <you@gmail.com>" className="input w-full" />
+                </label>
+                <label>
+                  <span className="mb-1 block text-xs font-semibold text-muted">Demo inbox (optional)</span>
+                  <input name="demoInbox" type="email" defaultValue={mail.demoInbox ?? ""} placeholder="where demo customers' emails go" className="input w-full" />
+                </label>
+                <div className="flex gap-2 sm:col-span-2">
+                  <button className="btn-primary btn-sm">Save email settings</button>
+                </div>
+              </form>
+            ) : (
+              <p className="text-sm text-muted">Only a manager account can change the email settings (sign in as professor@homesphere.demo).</p>
+            )}
+            <div className="space-y-3 text-xs text-[#46455f]">
+              {isManager && mail.configured && (
+                <form action={testEmailAction} className="flex gap-2">
+                  <input name="to" type="email" placeholder={session.email} defaultValue={mail.demoInbox ?? ""} className="input flex-1" />
+                  <button className="btn-secondary btn-sm whitespace-nowrap">Send test email</button>
+                </form>
+              )}
+              <p><b>Gmail:</b> turn on 2-Step Verification, then create an <b>app password</b> at myaccount.google.com → Security → App passwords, and paste it here. Your normal Gmail password will not work.</p>
+              <p><b>Who receives what:</b> customers with a real address get the email directly. Demo customers (example.com / homesphere.demo) are only copied to the <b>demo inbox</b>, at most 3 per run and 15 per 10 minutes, so a fast-forward stays quick.</p>
+              <p>The password is encrypted before it is stored and is never shown again. Settings survive “Reset demo data”.</p>
+              {isManager && mail.source === "app" && (
+                <form action={clearEmailSettingsAction}><button className="btn-ghost btn-sm text-red-600">Remove email settings</button></form>
+              )}
+            </div>
           </div>
         </Card>
       </div>

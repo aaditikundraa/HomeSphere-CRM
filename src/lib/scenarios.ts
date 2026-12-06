@@ -1,6 +1,6 @@
 import { db, schema } from "@/db";
 import { and, desc, eq } from "drizzle-orm";
-import { Ctx, getCtx } from "./core";
+import { Ctx, flushBatch, getCtx, withBatch } from "./core";
 import {
   answerSurvey,
   appointmentMissed,
@@ -323,6 +323,7 @@ export const SCENARIOS: Scenario[] = [
     run: async (ctx) => {
       const c = await customerByName("Vivek Bansal");
       await lifecycleDaily(ctx);
+      await flushBatch();
       const run = (await db.select().from(schema.automationRuns).where(and(eq(schema.automationRuns.customerId, c.id), eq(schema.automationRuns.automationKey, "V5"))).orderBy(desc(schema.automationRuns.id))).find((r) => r.triggerEvent.includes("win-back"));
       if (ctx.mode === "legacy") return { message: "Legacy: no win-back process — a generic 'renew and save 10%' email goes to everyone, unhappy or not.", link: `/customers/${c.id}` };
       const [now] = await db.select().from(schema.customers).where(eq(schema.customers.id, c.id));
@@ -406,5 +407,5 @@ export async function runScenario(id: string): Promise<ScenarioResult> {
   const s = SCENARIOS.find((x) => x.id === id);
   if (!s) throw new Error("Unknown scenario");
   const ctx = await getCtx();
-  return s.run(ctx);
+  return withBatch(() => s.run(ctx));
 }

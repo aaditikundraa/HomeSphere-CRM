@@ -9,7 +9,7 @@ export const dynamic = "force-dynamic";
 export async function GET() {
   try {
     const { rows } = await pool.query("select (select count(*) from customers)::int as customers, (select count(*) from users)::int as users");
-    return NextResponse.json({ ok: true, database: "connected", ...rows[0], email: emailConfigured() ? "SMTP configured" : "in-app outbox only", ai: aiEnabled() ? "Anthropic API" : "rule-based fallback" });
+    return NextResponse.json({ ok: true, database: "connected", ...rows[0], email: (await emailConfigured()) ? "SMTP configured" : "in-app outbox only", ai: aiEnabled() ? "Anthropic API" : "rule-based fallback" });
   } catch (e) {
     return NextResponse.json({ ok: false, error: e instanceof Error ? e.message : String(e) }, { status: 500 });
   }

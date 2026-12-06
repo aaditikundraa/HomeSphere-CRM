@@ -10,6 +10,7 @@ import {
   requestApproval,
   sendMessage,
   once,
+  flushBatch,
 } from "../core";
 import {
   ENQUIRY_TYPES,
@@ -20,7 +21,7 @@ import {
   scoreLead,
 } from "./scoring";
 import { allocateLead, legacyAssign } from "./sales";
-import { emailConfigured, isRealAddress } from "../email";
+import { getEmailConfig, isRealAddress } from "../email";
 
 export type EnquiryInput = {
   name: string;
@@ -359,6 +360,7 @@ export async function runCampaign(
 ) {
   const recipients = await db.select().from(schema.customers).where(inArray(schema.customers.segment, input.segments as ("A" | "B" | "C" | "D")[]));
   const since = new Date(ctx.now.getTime() - 7 * DAY);
+  await flushBatch();
   const recentMarketing = await db
     .select({ customerId: schema.communications.customerId })
     .from(schema.communications)
@@ -410,8 +412,13 @@ export async function runCampaign(
   if (dryRun) return { counts, sample: plan.slice(0, 200).map((p) => ({ name: p.customer.name, id: p.customer.id, decision: p.decision, reason: p.reason })) };
 
   const bulk: (typeof schema.communications.$inferInsert)[] = [];
+  const cfg = input.channel === "email" ? await getEmailConfig() : null;
+  // Real inboxes always get the campaign; demo customers get at most 3 copies in the demo inbox so a campaign stays fast.
+  let demoCopies = 0;
   for (const p of plan) {
-    const deliverable = p.decision !== "suppress" && input.channel === "email" && emailConfigured() && isRealAddress(p.customer.email);
+    const real = isRealAddress(p.customer.email);
+    const deliverable = p.decision !== "suppress" && !!cfg && (real || (!!cfg.demoInbox && demoCopies < 3));
+    if (deliverable && !real) demoCopies++;
     if (deliverable) {
       await sendMessage(ctx, { customerId: p.customer.id, channel: "email", subject: input.name, body: p.body, automationKey: "M3" });
     } else {
@@ -421,7 +428,7 @@ export async function runCampaign(
         subject: input.name,
         body: p.body,
         status: p.decision === "suppress" ? "suppressed" : input.channel === "whatsapp" ? "delivered" : "logged",
-        statusNote: p.decision === "suppress" ? p.reason : input.channel === "whatsapp" ? "WhatsApp simulation (in-app)" : isRealAddress(p.customer.email) ? "Email not configured — saved to the in-app outbox" : "Demo address — shown in the in-app outbox only",
+        statusNote: p.decision === "suppress" ? p.reason : input.channel === "whatsapp" ? "WhatsApp simulation (in-app)" : !cfg ? "Email not configured — saved to the in-app outbox" : "Demo address — shown in the in-app outbox only",
         automationKey: "M3",
         sentBy: "Automation",
         mode: ctx.mode,

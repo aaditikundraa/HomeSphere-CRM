@@ -5,7 +5,7 @@
  */
 import { db, schema } from "@/db";
 import { and, eq, inArray, isNotNull } from "drizzle-orm";
-import { DAY, getCtx, setSetting, clearFlagCache } from "./core";
+import { DAY, getCtx, setSetting, clearFlagCache, withBatch } from "./core";
 import { ticketPriority } from "./engine/scoring";
 
 export type Mode = "legacy" | "onesphere";
@@ -407,7 +407,7 @@ export async function runComparison(): Promise<Comparison> {
     await resetAndSeed({ includeUsers: false });
     clearFlagCache();
     await setSetting("mode", mode);
-    await runComparisonPass();
+    await withBatch(() => runComparisonPass());
     measured[mode] = await computeRaw(mode);
   }
   const result: Comparison = { legacy: measured.legacy!, onesphere: measured.onesphere!, ranAt: new Date().toISOString(), seconds: Math.round((Date.now() - t0) / 100) / 10 };

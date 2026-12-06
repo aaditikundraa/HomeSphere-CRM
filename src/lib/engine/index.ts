@@ -1,6 +1,6 @@
 import { db, schema } from "@/db";
 import { eq } from "drizzle-orm";
-import { Ctx, DAY, getCtx, inr, logActivity, sendMessage, setSetting } from "../core";
+import { Ctx, DAY, getCtx, inr, logActivity, sendMessage, setSetting, withBatch } from "../core";
 import { handoffMql, reengageDormant } from "./marketing";
 import { changeStage, checkFirstContact, reassignDeal, refreshDeal, salesDaily } from "./sales";
 import { checkEscalations, serviceDaily } from "./service";
@@ -12,6 +12,10 @@ export * from "./lifecycle";
 export * from "./service";
 
 export async function runDaily(ctx: Ctx) {
+  return withBatch(() => runDailyInner(ctx));
+}
+
+async function runDailyInner(ctx: Ctx) {
   const reminders = await salesDaily(ctx);
   const dormant = await reengageDormant(ctx);
   const svc = await serviceDaily(ctx);
@@ -22,6 +26,10 @@ export async function runDaily(ctx: Ctx) {
 
 /** Lightweight time-based checks: SLA escalation matrix (V4) and speed-to-lead (S1). */
 export async function runHourly(ctx: Ctx) {
+  return withBatch(() => runHourlyInner(ctx));
+}
+
+async function runHourlyInner(ctx: Ctx) {
   const { escalated } = await checkEscalations(ctx);
   const { alerted, reassigned } = await checkFirstContact(ctx);
   return { escalated, firstContactAlerts: alerted, reassigned };

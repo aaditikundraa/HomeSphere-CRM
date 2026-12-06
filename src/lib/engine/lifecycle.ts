@@ -6,7 +6,7 @@
  */
 import { db, schema } from "@/db";
 import { and, eq, gte, inArray, isNotNull, isNull, lte } from "drizzle-orm";
-import { Ctx, DAY, isEnabled, logActivity, notify, once, recordRun, requestApproval, sendMessage } from "../core";
+import { Ctx, DAY, flushBatch, isEnabled, logActivity, notify, once, recordRun, requestApproval, sendMessage } from "../core";
 import { ONBOARDING_DAYS, churnScore, healthGate, preventiveDue, surveyRoute, winbackRoute } from "./scoring";
 
 type CustomerRow = typeof schema.customers.$inferSelect;
@@ -74,6 +74,7 @@ export async function deviceRemovedFromAccount(ctx: Ctx, customerId: number) {
 
 /** The customer replied to a message — the offer counts as answered. */
 export async function customerReplied(ctx: Ctx, communicationId: number) {
+  await flushBatch();
   const [m] = await db.select().from(schema.communications).where(eq(schema.communications.id, communicationId));
   if (!m) throw new Error("Message not found");
   if (m.repliedAt) return;
@@ -270,6 +271,7 @@ export async function lifecycleDaily(ctx: Ctx) {
   }
 
   // ── Offer non-response (V5): unanswered for 7 days
+  await flushBatch();
   const offers = await db
     .select()
     .from(schema.communications)

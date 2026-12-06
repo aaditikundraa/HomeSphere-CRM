@@ -103,8 +103,11 @@ export const SERVICE_AGENTS: { name: string; skills: string[]; city: string; cap
 
 export async function resetAndSeed(opts: { includeUsers: boolean }) {
   const tables = opts.includeUsers ? [...TABLES, "users"] : TABLES;
+  // Email settings entered in the app are kept, so a reset never loses the SMTP login.
+  const kept = await pool.query<{ key: string; value: string }>(`select key, value from settings where key like 'email\\_%'`).catch(() => ({ rows: [] as { key: string; value: string }[] }));
   await pool.query(`TRUNCATE ${tables.map((t) => `"${t}"`).join(", ")} RESTART IDENTITY CASCADE`);
   await seed(opts.includeUsers);
+  if (kept.rows.length) await db.insert(schema.settings).values(kept.rows).onConflictDoNothing();
 }
 
 async function seed(includeUsers: boolean) {

@@ -60,7 +60,7 @@ export default async function CustomerPage({ params }: { params: Promise<{ id: s
         <div className="space-y-6">
           <Customer360Panel customerId={c.id} now={ctx.now} />
 
-          <Card title="Send a message" accent="#31318C" subtitle={demoAddress ? "This is a demo address — messages appear in the timeline and Message centre. Change the email below to a real inbox to deliver." : emailConfigured() ? `Emails are delivered for real to ${c.email}` : "Email sending isn't configured yet — messages are saved to the in-app outbox."}>
+          <Card title="Send a message" accent="#31318C" subtitle={demoAddress ? "This is a demo address — messages appear in the timeline and Message centre. Change the email below to a real inbox to deliver." : (await emailConfigured()) ? `Emails are delivered for real to ${c.email}` : "Email sending isn't configured yet — messages are saved to the in-app outbox."}>
             <form action={sendCustomerMessageAction} className="space-y-2 px-5 py-4">
               <input type="hidden" name="customerId" value={c.id} /><input type="hidden" name="back" value={back} />
               <select name="channel" className="input"><option value="email">Email</option><option value="whatsapp">WhatsApp (simulated)</option></select>

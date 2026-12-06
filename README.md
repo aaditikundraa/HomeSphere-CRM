@@ -41,16 +41,28 @@ Team members can also **register** and pick their sub-group. Everyone can *see* 
 3. **Vercel:** *Add New → Project* → import the repository. Under **Environment Variables**, add:
    - `DATABASE_URL`: the connection string
    - `AUTH_SECRET`: any long random text
-   - *(optional)* `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM` for real emails
+   - *(optional)* `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM` for real emails. You can skip these and enter the details in the app instead (see *Real emails*).
    - *(optional)* `ANTHROPIC_API_KEY` for generative AI
 4. Click **Deploy**. The build creates the tables and loads the demo data automatically on the first deploy.
 5. Open `https://<your-app>.vercel.app/api/health`. It should show `"ok": true`.
 
 ### Real emails
-- Use a Gmail account with an **App password** (requires 2-step verification).
-- Demo customers use `@example.com` addresses, which are never emailed and only appear in the in-app outbox.
-- To show real delivery, open a customer (e.g. *Sumidha Kapoor*) → *Contact details* → change the email to a real inbox. Only use addresses of people who agreed.
-- Send a test the day before the class, and check spam.
+The easiest way: sign in as the manager (`professor@homesphere.demo`), open the **Demo control panel → 4 · Email settings** and fill in:
+- **Provider:** Gmail, Outlook, or another SMTP server (host and port).
+- **Login email** and **app password.** For Gmail, turn on 2-Step Verification, then go to *Google Account → Security → App passwords*. Your normal Gmail password will not work.
+- **Demo inbox** *(optional)*: demo customers use `@example.com` addresses, which are never emailed. If you set a demo inbox, their automated emails are copied there, marked *[Demo → customer name]*. There are at most 3 copies per run and 15 per 10 minutes, so fast-forwarding stays quick and Gmail limits are not hit.
+
+Click **Save**, then **Send test email**.
+- The password is encrypted with `AUTH_SECRET` before it is stored and is never shown again. If you change `AUTH_SECRET`, enter the password again.
+- The settings survive **Reset demo data**. **Remove email settings** goes back to the in-app outbox.
+- Settings saved in the app take priority over the `SMTP_*` environment variables.
+
+To show direct delivery, open a customer (e.g. *Sumidha Kapoor*) → *Contact details* and change the email to a real inbox. Only use addresses of people who agreed. Send a test the day before the class, and check spam.
+
+### Speed
+- Automations batch their audit writes: activities, notifications, run logs, outbox and approvals are written in a few multi-row inserts per run. Emails in a run are sent in parallel over one pooled SMTP connection.
+- A +7-day fast-forward makes about 50 database round trips (it was about 370).
+- On Vercel, keep the database in the same region as the functions: Mumbai / ap-south-1, matching `vercel.json`. Each round trip across regions adds about 100–200 ms.
 
 ### Before the presentation
 - Open `/api/health` to wake the free database.
@@ -63,7 +75,7 @@ npm install
 cp .env.example .env.local   # fill DATABASE_URL and AUTH_SECRET
 npm run db:setup             # migrate + seed
 npm run dev
-npm test                     # 161 tests: decision logic, every scenario in both modes, coverage links, before/after comparison
+npm test                     # 165 tests: decision logic, every scenario in both modes, coverage links, before/after comparison, email settings
 ```
 
 ## Tech
