@@ -29,7 +29,23 @@ export default async function Visits() {
                 <tr key={a.id}>
                   <td>{fmtDate(a.scheduledAt, true)}<div className="text-xs text-muted">{relTime(a.scheduledAt, ctx.now)}</div></td>
                   <td><Link href={`/customers/${a.customerId}`} className="font-medium hover:text-brand-teal-dark">{cmap.get(a.customerId)?.name}</Link></td>
-                  <td className="capitalize">{a.type.replace("_", " ")} {a.priority && <Chip tone="red">priority</Chip>}</td>
+                  <td>
+                    <span className="capitalize">{a.type.replace("_", " ")}</span> {a.priority && <Chip tone="red">priority</Chip>}
+                    {a.note && <div className="text-xs text-muted">{a.note}</div>}
+                    {a.handover && (
+                      <details className="mt-1 max-w-md text-xs">
+                        <summary className="cursor-pointer font-semibold text-brand-teal-dark">Handover pack from Sales</summary>
+                        <dl className="mt-1 space-y-1 rounded-lg bg-canvas p-2">
+                          <div><dt className="inline font-semibold">Bundle: </dt><dd className="inline">{a.handover.bundle}</dd></div>
+                          <div><dt className="inline font-semibold">Site findings: </dt><dd className="inline">{a.handover.siteFindings}</dd></div>
+                          <div><dt className="font-semibold">Promises made</dt><dd><ul className="list-disc pl-4">{a.handover.promises.map((p, i) => <li key={i}>{p}</li>)}</ul></dd></div>
+                          <div><dt className="inline font-semibold">Decision makers: </dt><dd className="inline">{a.handover.decisionMakers.join(", ") || "—"}</dd></div>
+                          <div><dt className="inline font-semibold">Special instructions: </dt><dd className="inline">{a.handover.specialInstructions}</dd></div>
+                          <div className="text-muted">Prepared by {a.handover.preparedBy}</div>
+                        </dl>
+                      </details>
+                    )}
+                  </td>
                   <td>{a.technician}</td>
                   <td>
                     {canAct && (

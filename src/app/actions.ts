@@ -95,6 +95,15 @@ export async function resetDemoAction(form: FormData) {
   });
 }
 
+export async function compareAction() {
+  await act("/metrics", async () => {
+    await requireSession(); // same rule as "Reset demo data": any signed-in user may run it
+    const { runComparison } = await import("@/lib/metrics");
+    const r = await runComparison();
+    return `Comparison finished in ${r.seconds} s — data was reset and the same workload ran in legacy, then One HomeSphere mode.`;
+  });
+}
+
 export async function resetClockAction(form: FormData) {
   await requireSession();
   await act(back(form, "/demo"), async () => {
@@ -291,6 +300,48 @@ export async function pinAction(form: FormData) {
   });
 }
 
+export async function addStakeholderAction(form: FormData) {
+  await act(back(form, "/sales"), async () => {
+    const s = await requireTeam("sales");
+    const name = String(form.get("name") ?? "").trim();
+    if (!name) throw new Error("Enter the stakeholder's name.");
+    const role = String(form.get("role") ?? "other") as "owner";
+    const influence = String(form.get("influence") ?? "influencer") as "decision_maker";
+    if (!["owner", "finance", "operations", "it", "other"].includes(role)) throw new Error("Unknown role.");
+    if (!["decision_maker", "influencer", "user"].includes(influence)) throw new Error("Unknown influence.");
+    await E.addStakeholder(await getCtx(), Number(form.get("dealId")), { name, role, influence }, s.name);
+    return `${name} added to the stakeholder map.`;
+  });
+}
+
+export async function stakeholderContactedAction(form: FormData) {
+  await act(back(form, "/sales"), async () => {
+    const s = await requireTeam("sales");
+    await E.markStakeholderContacted(await getCtx(), Number(form.get("stakeholderId")), s.name);
+    return "Marked as contacted — win probability updated.";
+  });
+}
+
+export async function siteNotesAction(form: FormData) {
+  await act(back(form, "/sales"), async () => {
+    const s = await requireTeam("sales");
+    await E.saveSiteNotes(await getCtx(), Number(form.get("dealId")), String(form.get("siteNotes") ?? "").slice(0, 2000), String(form.get("specialInstructions") ?? "").slice(0, 1000), s.name);
+    return "Site assessment saved — it will travel to the installer in the handover pack.";
+  });
+}
+
+export async function societyQuoteAction(form: FormData) {
+  await act(back(form, "/sales"), async () => {
+    const s = await requireTeam("sales");
+    const flats = Math.round(Number(form.get("flats")));
+    const perFlat = Math.round(Number(form.get("perFlat")));
+    if (!(flats > 0 && flats <= 5000)) throw new Error("Flats must be between 1 and 5,000.");
+    if (!(perFlat >= 1000 && perFlat <= 500000)) throw new Error("Per-flat price must be between ₹1,000 and ₹5,00,000.");
+    const q = await E.societyBulkQuote(await getCtx(), Number(form.get("dealId")), flats, perFlat, s.name);
+    return `Society quote: ₹${q.net.toLocaleString("en-IN")} after a ${q.discountPct}% volume discount (no approval needed).`;
+  });
+}
+
 /* ───────── Service ───────── */
 export async function newTicketAction(form: FormData) {
   await act(back(form, "/service"), async () => {
@@ -332,6 +383,14 @@ export async function overridePriorityAction(form: FormData) {
   });
 }
 
+export async function reassignAgentAction(form: FormData) {
+  await act(back(form, "/service"), async () => {
+    const s = await requireTeam("service");
+    await E.reassignAgent(await getCtx(), Number(form.get("ticketId")), Number(form.get("agentId")), s.name);
+    return "Ticket reassigned.";
+  });
+}
+
 export async function deviceOfflineAction(form: FormData) {
   await act(back(form), async () => {
     await requireTeam("service");
@@ -350,11 +409,8 @@ export async function apptMissedAction(form: FormData) {
 
 export async function apptDoneAction(form: FormData) {
   await act(back(form), async () => {
-    await requireTeam("service");
-    const id = Number(form.get("appointmentId"));
-    await db.update(schema.appointments).set({ status: "completed" }).where(eq(schema.appointments.id, id));
-    const [a] = await db.select().from(schema.appointments).where(eq(schema.appointments.id, id));
-    await logActivity(await getCtx(), { customerId: a.customerId, team: "service", type: "appointment", title: `${a.type.replace("_", " ")} completed by ${a.technician}` });
+    const s = await requireTeam("service");
+    await E.completeAppointment(await getCtx(), Number(form.get("appointmentId")), s?.name ?? "Service");
     return "Visit marked complete.";
   });
 }
@@ -365,6 +421,58 @@ export async function chatAction(input: { customerId: number; sessionId: string;
   if (!msg) return;
   await E.chatTurn(await getCtx(), input.customerId, input.sessionId, msg);
   revalidatePath("/service/chat");
+}
+
+export async function sendAssistReplyAction(form: FormData) {
+  await act(back(form), async () => {
+    const s = await requireTeam("service");
+    const body = String(form.get("body") ?? "").trim().slice(0, 2000);
+    if (!body) throw new Error("The reply is empty.");
+    const channel = form.get("channel") === "email" ? "email" : "whatsapp";
+    await E.sendAssistReply(await getCtx(), Number(form.get("ticketId")), body, channel, s.name);
+    return "Reply sent to the customer.";
+  });
+}
+
+export async function answerSurveyAction(form: FormData) {
+  await act(back(form), async () => {
+    const s = await requireTeam("service");
+    const csat = Number(form.get("csat"));
+    const npsRaw = String(form.get("nps") ?? "");
+    const nps = npsRaw === "" ? null : Number(npsRaw);
+    if (!(csat >= 0 && csat <= 10) || (nps != null && !(nps >= 0 && nps <= 10))) throw new Error("Scores must be 0–10.");
+    const ticketId = form.get("ticketId") ? Number(form.get("ticketId")) : null;
+    const route = await E.answerSurvey(await getCtx(), { customerId: Number(form.get("customerId")), ticketId, csat, nps }, `Simulated by ${s.name}`);
+    return route === "detractor" ? "Detractor — callback task created and churn re-scored." : route === "promoter" ? "Promoter — referral and review asks checked." : "Passive — score stored.";
+  });
+}
+
+export async function customerRepliedAction(form: FormData) {
+  await act(back(form), async () => {
+    await requireSession();
+    await E.customerReplied(await getCtx(), Number(form.get("communicationId")));
+    return "Reply recorded.";
+  });
+}
+
+export async function churnSignalAction(form: FormData) {
+  await act(back(form), async () => {
+    await requireTeam("service");
+    const ctx = await getCtx();
+    const id = Number(form.get("customerId"));
+    const signal = String(form.get("signal"));
+    const ch = signal === "app_usage" ? await E.appUsageDropped(ctx, id) : signal === "device_removed" ? await E.deviceRemovedFromAccount(ctx, id) : null;
+    if (signal !== "app_usage" && signal !== "device_removed") throw new Error("Unknown signal.");
+    return ch ? `Churn re-scored: ${ch.score} (${ch.level}).` : "Legacy mode — the signal is logged but nobody scores churn.";
+  });
+}
+
+export async function lowBatteryAction(form: FormData) {
+  await act(back(form), async () => {
+    await requireTeam("service");
+    const a = await E.lowBattery(await getCtx(), Number(form.get("deviceId")));
+    return a ? "Preventive battery visit booked — no fault ticket." : "Battery advice sent (or legacy: nothing happens).";
+  });
 }
 
 /* ───────── Customer 360 ───────── */

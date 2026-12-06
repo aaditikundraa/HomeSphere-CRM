@@ -90,3 +90,30 @@ export async function chatbotReply(
     200,
   );
 }
+
+/** Agent Assist — a suggested reply for a service agent. Template fallback when no API key is set. */
+export async function suggestReply(input: {
+  customerName: string;
+  subject: string;
+  description: string;
+  entitlement: string;
+  priority: string;
+  slaHours: number | null;
+  kbTitle: string;
+  kbSteps: string[];
+  complaintNumber?: number;
+}): Promise<{ text: string; by: "ai" | "template" }> {
+  const ai = await complete(
+    "You are drafting a reply for a HomeSphere (Indian smart-home company) service agent to send to a customer. Plain text, at most 110 words, warm and specific, no markdown. Use the knowledge-base steps. Never promise refunds or dates not given in the facts.",
+    JSON.stringify(input),
+    300,
+  );
+  if (ai) return { text: ai, by: "ai" };
+  const first = input.customerName.split(" ")[0];
+  const sorry = input.complaintNumber && input.complaintNumber >= 2 ? `I'm truly sorry — I can see this is the ${input.complaintNumber}${input.complaintNumber === 2 ? "nd" : input.complaintNumber === 3 ? "rd" : "th"} time you've had to contact us, and that isn't the experience you should have. ` : "Thanks for letting us know. ";
+  const plan = input.entitlement === "amc" ? "Under your AMC, a technician will reach you within 4 hours if this doesn't fix it. " : input.entitlement === "care" ? "As a HomeSphere Care member you're on priority support. " : "";
+  return {
+    by: "template",
+    text: `Hi ${first}, ${sorry}About “${input.subject}”: please try these quick steps — ${input.kbSteps.slice(0, 3).join("; ")}. ${plan}I'm keeping this ticket open and will update you within ${input.slaHours ?? 24} hours either way.`,
+  };
+}

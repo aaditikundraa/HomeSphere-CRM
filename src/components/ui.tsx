@@ -154,3 +154,11 @@ export function Flash({ msg, err }: { msg?: string; err?: string }) {
     </div>
   );
 }
+
+/** Demo-clock offset as "3 days 2 h" (the offset can be fractional after +2 hours). */
+export function fmtOffset(days: number) {
+  const totalH = Math.round(days * 24);
+  const d = Math.floor(totalH / 24);
+  const h = totalH - d * 24;
+  return [d ? `${d} day${d === 1 ? "" : "s"}` : "", h ? `${h} h` : ""].filter(Boolean).join(" ") || "0 h";
+}

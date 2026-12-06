@@ -9,7 +9,7 @@ import { ENQUIRY_TYPES, PRODUCT_LABELS, STAGE_LABEL, type Stage } from "@/lib/en
 import { AutomationTag, Card, Chip, PageHeader, PriorityBadge, ScoreBar, SegmentBadge, fmtDate } from "@/components/ui";
 import { Timeline } from "@/components/Timeline";
 import { Customer360Panel } from "@/components/Customer360Panel";
-import { behaviourAction, deviceOfflineAction, newBranchAction, sendCustomerMessageAction, updateContactAction } from "../../../actions";
+import { answerSurveyAction, behaviourAction, churnSignalAction, deviceOfflineAction, lowBatteryAction, newBranchAction, sendCustomerMessageAction, updateContactAction } from "../../../actions";
 import { AlertTriangle } from "lucide-react";
 
 export default async function CustomerPage({ params }: { params: Promise<{ id: string }> }) {
@@ -53,7 +53,7 @@ export default async function CustomerPage({ params }: { params: Promise<{ id: s
       <div className="grid gap-6 xl:grid-cols-[1fr_400px]">
         <div className="space-y-6">
           <Card title="Relationship timeline" subtitle="Every touchpoint across Marketing, Sales and Service — including messages the automations chose NOT to send">
-            <Timeline customerId={c.id} limit={80} />
+            <Timeline customerId={c.id} limit={80} back={back} />
           </Card>
         </div>
 
@@ -81,6 +81,28 @@ export default async function CustomerPage({ params }: { params: Promise<{ id: s
             </form>
           </Card>
 
+          {canSvc && c.status === "customer" && (
+            <Card title="Live signals (demo)" subtitle="Each signal re-scores churn immediately" actions={<AutomationTag k="V5" />}>
+              <div className="flex flex-wrap gap-2 px-5 py-4">
+                <form action={churnSignalAction}>
+                  <input type="hidden" name="customerId" value={c.id} /><input type="hidden" name="signal" value="app_usage" /><input type="hidden" name="back" value={back} />
+                  <button className="btn-secondary btn-sm">App usage dropped 60%</button>
+                </form>
+                <form action={churnSignalAction}>
+                  <input type="hidden" name="customerId" value={c.id} /><input type="hidden" name="signal" value="device_removed" /><input type="hidden" name="back" value={back} />
+                  <button className="btn-secondary btn-sm">Device removed from account</button>
+                </form>
+              </div>
+              <form action={answerSurveyAction} className="flex flex-wrap items-center gap-2 border-t border-line px-5 py-3 text-sm">
+                <input type="hidden" name="customerId" value={c.id} /><input type="hidden" name="back" value={back} />
+                <span className="font-medium">Customer answers survey</span>
+                CSAT <input name="csat" type="number" min={0} max={10} defaultValue={9} className="input w-16" />
+                NPS <input name="nps" type="number" min={0} max={10} defaultValue={9} className="input w-16" />
+                <button className="btn-secondary btn-sm">Submit</button>
+              </form>
+            </Card>
+          )}
+
           <Card title="Devices" subtitle="Live status from device telemetry">
             <ul className="divide-y divide-line">
               {devices.map((d) => (
@@ -94,6 +116,12 @@ export default async function CustomerPage({ params }: { params: Promise<{ id: s
                       <form action={deviceOfflineAction}>
                         <input type="hidden" name="deviceId" value={d.id} /><input type="hidden" name="back" value={back} />
                         <button className="text-[11px] font-semibold text-brand-teal-dark hover:underline" title="Simulate telemetry">simulate offline</button>
+                      </form>
+                    )}
+                    {canSvc && d.status === "online" && d.type === "Smart lock" && (
+                      <form action={lowBatteryAction}>
+                        <input type="hidden" name="deviceId" value={d.id} /><input type="hidden" name="back" value={back} />
+                        <button className="text-[11px] font-semibold text-brand-teal-dark hover:underline" title="Simulate telemetry">simulate low battery</button>
                       </form>
                     )}
                   </div>

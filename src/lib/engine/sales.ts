@@ -1,6 +1,6 @@
 import { db, schema } from "@/db";
-import { eq, inArray, notInArray, sql } from "drizzle-orm";
-import { Ctx, DAY, inr, isEnabled, logActivity, notify, once, recordRun, requestApproval, sendMessage } from "../core";
+import { and, eq, inArray, isNotNull, isNull, notInArray, sql } from "drizzle-orm";
+import { Ctx, ContactGuard, DAY, inr, isEnabled, loadContactGuard, logActivity, notify, once, recordRun, requestApproval, sendMessage } from "../core";
 import { draftProposal } from "../ai";
 import {
   PRODUCT_LABELS,
@@ -8,12 +8,38 @@ import {
   STAGE_LABEL,
   Stage,
   allocateRep,
+  amcAnnualFee,
   estimateDealValue,
+  firstContactSlaHours,
+  firstContactStatus,
+  industryFor,
+  isSociety,
   isStalled,
   nextBestAction,
+  recommendBundle,
+  societyQuote,
   winProbability,
 } from "./scoring";
 import { scheduleInstallation } from "./service";
+import type { HandoverPack } from "@/db/schema";
+
+type DealRow = typeof schema.deals.$inferSelect;
+type CustomerRow = typeof schema.customers.$inferSelect;
+type StakeholderRow = typeof schema.stakeholders.$inferSelect;
+
+/** Deal + customer + stakeholder map → the input the pure S4/S5 rules need. */
+export function dealInput(d: DealRow, c: CustomerRow, sh: StakeholderRow[]) {
+  return {
+    ...d,
+    stage: d.stage as Stage,
+    segment: c.segment,
+    serviceHold: c.serviceHold,
+    propertyType: c.propertyType,
+    stakeholders: sh.length,
+    decisionMakerContacted: sh.some((x) => x.influence === "decision_maker" && x.contacted),
+    decisionMakers: [...d.decisionMakers, ...sh.filter((x) => x.influence === "decision_maker").map((x) => x.name)],
+  };
+}
 
 export async function repsWithLoad(): Promise<RepInfo[]> {
   const reps = await db.select().from(schema.reps);
@@ -26,19 +52,12 @@ export async function repsWithLoad(): Promise<RepInfo[]> {
   return reps.map((r) => ({ ...r, openLoad: m.get(r.id) ?? 0 }));
 }
 
-function bundleFor(segment: string, interest: string, owned: string[]) {
-  if (segment === "D") return "HomeSphere Business Secure (cameras + access control + sensors + maintenance contract)";
-  if (segment === "C") return "HomeSphere Premium Whole-Home (cameras, smart locks, sensors, lighting, hub + Care)";
-  const base = PRODUCT_LABELS[interest] ?? "Security Starter";
-  if (owned.includes("camera") && !owned.includes("smart_lock")) return "Smart Lock Add-on (works with your existing cameras)";
-  if (segment === "B") return `Connected Home bundle — ${base} + hub + smart lighting`;
-  return `Security Starter — ${base} + video doorbell`;
-}
-
 async function createDeal(ctx: Ctx, leadId: number, repId: number) {
   const [lead] = await db.select().from(schema.leads).where(eq(schema.leads.id, leadId));
   const [c] = await db.select().from(schema.customers).where(eq(schema.customers.id, lead.customerId));
   const value = estimateDealValue(c.segment, lead.budget);
+  const rec = recommendBundle({ segment: c.segment, interest: lead.productInterest, owned: c.products, propertyType: c.propertyType, value, flats: c.flats });
+  const slaHours = firstContactSlaHours(lead);
   const [deal] = await db
     .insert(schema.deals)
     .values({
@@ -50,7 +69,11 @@ async function createDeal(ctx: Ctx, leadId: number, repId: number) {
       stage: "contact",
       stageEnteredAt: ctx.now,
       expectedClose: new Date(ctx.now.getTime() + (c.segment === "A" ? 10 : c.segment === "B" ? 21 : 45) * DAY),
-      recommendedBundle: bundleFor(c.segment, lead.productInterest, c.products),
+      recommendedBundle: rec.bundle,
+      bundleWhy: rec.why,
+      amcIncluded: rec.amc,
+      firstContactDueAt: ctx.mode === "onesphere" ? new Date(ctx.now.getTime() + slaHours * 3600_000) : null,
+      mode: ctx.mode,
       createdAt: ctx.now,
     })
     .returning();
@@ -97,7 +120,7 @@ export async function allocateLead(ctx: Ctx, leadId: number, excludeRepId?: numb
     why = [`Existing customer → account owner ${owner.name}`];
     conditions = [{ label: "Existing customer with account owner", passed: true, value: owner.name }];
   } else {
-    const res = allocateRep({ segment: c.segment, value, city: c.city, interest: lead.productInterest }, reps);
+    const res = allocateRep({ segment: c.segment, value, city: c.city, interest: lead.productInterest, propertyType: c.propertyType }, reps);
     if (!res) return;
     rep = res.rep;
     why = res.ranking.slice(0, 3).map((r) => `${r.rep.name}: ${r.score} pts (${r.parts.join(", ")})`);
@@ -105,11 +128,14 @@ export async function allocateLead(ctx: Ctx, leadId: number, excludeRepId?: numb
       { label: "Existing customer with account owner", passed: false },
       { label: "Required role", passed: true, value: res.role === "inside" ? "Inside sales" : res.role === "field" ? "Field sales" : "Enterprise sales" },
       { label: "City", passed: true, value: c.city },
+      { label: "Industry experience", passed: (res.rep.industries ?? []).includes(industryFor(c.propertyType)), value: industryFor(c.propertyType) },
       { label: "Best match score", passed: true, value: `${res.ranking[0].score} pts` },
     ];
   }
   const needsApproval = value >= 200000;
   conditions.push({ label: "Opportunity ≥ ₹2 lakh → manager approval", passed: needsApproval, value: inr(value) });
+  const slaHours = firstContactSlaHours(lead);
+  conditions.push({ label: "First-contact SLA", passed: true, value: `${slaHours} h (${lead.isExistingCustomer ? "existing customer" : lead.handoffPriority?.startsWith("Hot") ? "Hot" : "Warm"})` });
 
   await db.update(schema.leads).set({ assignedRepId: rep.id }).where(eq(schema.leads.id, leadId));
   const deal = await createDeal(ctx, leadId, rep.id);
@@ -118,7 +144,7 @@ export async function allocateLead(ctx: Ctx, leadId: number, excludeRepId?: numb
     customerId: c.id,
     trigger: "MQL handed to Sales",
     conditions,
-    actions: [`Assigned to ${rep.name}`, `Opportunity #${deal.id} created (${inr(value)})`, ...why],
+    actions: [`Assigned to ${rep.name}`, `Opportunity #${deal.id} created (${inr(value)})`, `First contact due within ${slaHours} h — reassigned automatically at ${slaHours * 2} h`, ...why],
     humanStep: needsApproval ? "Sales manager approves allocation" : "Sales manager can reassign at any time",
     outcome: needsApproval ? "pending_approval" : "executed",
   });
@@ -149,7 +175,15 @@ export async function refreshDeal(ctx: Ctx, dealId: number) {
   const [d] = await db.select().from(schema.deals).where(eq(schema.deals.id, dealId));
   if (!d) return;
   const [c] = await db.select().from(schema.customers).where(eq(schema.customers.id, d.customerId));
-  const input = { ...d, segment: c.segment, serviceHold: c.serviceHold, stage: d.stage as Stage };
+  const sh = await db.select().from(schema.stakeholders).where(eq(schema.stakeholders.dealId, dealId));
+  await refreshDealWith(ctx, d, c, sh);
+}
+
+/** Same as refreshDeal, with rows already loaded (bulk runs); writes only when something changed. */
+const CONTACT_NBA = new Set(["follow_up", "expiring", "financing", "revised_proposal", "needs_call", "decision_maker", "send_proposal"]);
+
+export async function refreshDealWith(ctx: Ctx, d: DealRow, c: CustomerRow, sh: StakeholderRow[], guard?: ContactGuard) {
+  const input = dealInput(d, c, sh);
   const probability = ctx.mode === "onesphere" && (await isEnabled("S4")) ? winProbability(input, ctx.now) : d.probability;
   const stalled = isStalled(input, ctx.now);
   let nba = d.nextBestAction;
@@ -157,17 +191,21 @@ export async function refreshDeal(ctx: Ctx, dealId: number) {
   let nbaStatus = d.nbaStatus;
   if (ctx.mode === "onesphere" && (await isEnabled("S5"))) {
     const n = nextBestAction(input, ctx.now);
-    if (n?.action !== d.nextBestAction) {
-      nba = n?.action ?? null;
-      nbaReason = n?.reason ?? null;
+    const g = n && guard && CONTACT_NBA.has(n.code) ? guard(c.id) : null;
+    const action = g?.defer ? `Wait until tomorrow, then: ${n!.action}` : n?.action ?? null;
+    if (action !== d.nextBestAction) {
+      nba = action;
+      nbaReason = g?.defer ? `${g.reason}. ${n!.reason}` : n?.reason ?? null;
       nbaStatus = n ? "suggested" : null;
+      if (g?.defer) await logActivity(ctx, { customerId: c.id, team: "sales", type: "suppressed", title: g.reason, detail: `S5 recommendation held for a day: ${n!.action}`, automationKey: "S5" });
     }
   } else {
     nba = null;
     nbaReason = null;
     nbaStatus = null;
   }
-  await db.update(schema.deals).set({ probability, stalled, nextBestAction: nba, nbaReason, nbaStatus }).where(eq(schema.deals.id, dealId));
+  if (probability === d.probability && stalled === d.stalled && nba === d.nextBestAction && nbaReason === d.nbaReason && nbaStatus === d.nbaStatus) return;
+  await db.update(schema.deals).set({ probability, stalled, nextBestAction: nba, nbaReason, nbaStatus }).where(eq(schema.deals.id, d.id));
 }
 
 async function bookConsultant(ctx: Ctx, dealId: number, reason: string) {
@@ -224,16 +262,46 @@ export async function changeStage(ctx: Ctx, dealId: number, stage: Stage, by: st
     automationKey: "S4",
   });
 
-  if (ctx.mode === "onesphere" && (await isEnabled("S2")) && (stage === "needs" || stage === "site_visit") && (c.segment === "C" || c.segment === "D" || d.value >= 50000)) {
+  if (stage === "recommendation") await recommendForDeal(ctx, dealId);
+  if (ctx.mode === "onesphere" && (await isEnabled("S2")) && (stage === "needs" || stage === "recommendation" || stage === "site_visit") && (c.segment === "C" || c.segment === "D" || d.value >= 50000 || isSociety(c.propertyType))) {
     await bookConsultant(ctx, dealId, "Auto-booked by S2");
   }
-  if (stage === "won") await onWon(ctx, dealId);
+  if (stage !== "contact" && stage !== "lost" && !d.firstContactAt) await db.update(schema.deals).set({ firstContactAt: ctx.now }).where(eq(schema.deals.id, dealId));
+  if (stage === "won") await onWon(ctx, dealId, by);
   await refreshDeal(ctx, dealId);
 }
 
-async function onWon(ctx: Ctx, dealId: number) {
+/** S2 — the "Product recommendation" stage: a bundle matched to segment, products owned and needs, with its reasons. */
+export async function recommendForDeal(ctx: Ctx, dealId: number) {
   const [d] = await db.select().from(schema.deals).where(eq(schema.deals.id, dealId));
   const [c] = await db.select().from(schema.customers).where(eq(schema.customers.id, d.customerId));
+  const [lead] = d.leadId ? await db.select().from(schema.leads).where(eq(schema.leads.id, d.leadId)) : [];
+  if (ctx.mode === "legacy" || !(await isEnabled("S2"))) {
+    await recordRun(ctx, { key: "S2", customerId: c.id, trigger: "Deal reached product recommendation", conditions: [{ label: "Legacy — rep picks products from the price list", passed: true }], actions: ["No structured recommendation"], outcome: "skipped" });
+    return;
+  }
+  const rec = recommendBundle({ segment: c.segment, interest: lead?.productInterest ?? "camera", owned: c.products, propertyType: c.propertyType, value: d.value, flats: d.societyFlats ?? c.flats });
+  await db.update(schema.deals).set({ recommendedBundle: rec.bundle, bundleWhy: rec.why, amcIncluded: rec.amc }).where(eq(schema.deals.id, dealId));
+  await logActivity(ctx, { customerId: c.id, team: "sales", type: "recommendation", title: `Recommended: ${rec.bundle}`, detail: rec.why.join("\n"), automationKey: "S2" });
+  await recordRun(ctx, {
+    key: "S2",
+    customerId: c.id,
+    trigger: "Deal reached product recommendation",
+    conditions: [
+      { label: "Segment", passed: true, value: c.segment },
+      { label: "Products already owned", passed: c.products.length > 0, value: c.products.join(", ") || "none" },
+      { label: "Business / society → maintenance contract", passed: rec.amc, value: rec.amcFee ? `${inr(rec.amcFee)}/year` : "—" },
+    ],
+    actions: [`Bundle: ${rec.bundle}`, ...rec.why],
+    humanStep: "Rep reviews the bundle with the customer before the proposal",
+    outcome: "executed",
+  });
+}
+
+async function onWon(ctx: Ctx, dealId: number, by = "Sales") {
+  const [d] = await db.select().from(schema.deals).where(eq(schema.deals.id, dealId));
+  const [c] = await db.select().from(schema.customers).where(eq(schema.customers.id, d.customerId));
+  const amc = ctx.mode === "onesphere" && (c.segment === "D" || isSociety(c.propertyType));
   const [lead] = d.leadId ? await db.select().from(schema.leads).where(eq(schema.leads.id, d.leadId)) : [];
   const product = lead?.productInterest ?? "camera";
   const newProducts = Array.from(new Set([...c.products, ...(product === "whole_home" ? ["camera", "smart_lock", "sensor", "lighting", "hub"] : product === "business_security" ? ["camera", "sensor", "smart_lock"] : [product])]));
@@ -245,12 +313,16 @@ async function onWon(ctx: Ctx, dealId: number) {
       products: newProducts,
       warrantyEndDate: c.warrantyEndDate ?? new Date(ctx.now.getTime() + 365 * DAY),
       accountOwnerId: c.accountOwnerId ?? d.repId,
+      ...(amc ? { entitlement: "amc" as const, entitlementEndsAt: new Date(ctx.now.getTime() + 365 * DAY), lastPreventiveVisitAt: ctx.now } : {}),
     })
     .where(eq(schema.customers.id, c.id));
+  if (amc) {
+    await logActivity(ctx, { customerId: c.id, team: "sales", type: "contract", title: `HomeSphere Business AMC active until ${new Date(ctx.now.getTime() + 365 * DAY).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric", timeZone: "Asia/Kolkata" })}`, detail: `4 h response · quarterly preventive visit · ${inr(amcAnnualFee(d.value))}/year`, automationKey: "S2" });
+  }
   await notify(ctx, { team: "sales", title: "🎉 Deal won", body: `${d.title} · ${inr(d.value)}`, severity: "success", link: `/sales/deals/${d.id}` });
 
   if (ctx.mode === "onesphere") {
-    await scheduleInstallation(ctx, c.id, dealId);
+    await scheduleInstallation(ctx, c.id, dealId, await buildHandover(dealId, by));
     if (lead?.partnerName && (await isEnabled("M4"))) {
       await requestApproval(ctx, {
         key: "M4",
@@ -282,6 +354,30 @@ async function onWon(ctx: Ctx, dealId: number) {
   }
 }
 
+/** S2 → V3 — everything Service needs from Sales, so the customer never repeats themselves. */
+export async function buildHandover(dealId: number, by: string): Promise<HandoverPack> {
+  const [d] = await db.select().from(schema.deals).where(eq(schema.deals.id, dealId));
+  const sh = await db.select().from(schema.stakeholders).where(eq(schema.stakeholders.dealId, dealId));
+  const promises: string[] = [];
+  if (d.discountPct > 0) promises.push(`${d.discountPct}% discount (${d.discountStatus ?? "approved"}) — net ${inr(Math.round(d.value * (1 - d.discountPct / 100)))}`);
+  if (d.quoteSentAt) promises.push(`Quotation of ${fmtDay(d.quoteSentAt)} honoured`);
+  if (d.expectedClose) promises.push(`Installation promised around ${fmtDay(d.expectedClose)}`);
+  if (d.amcIncluded) promises.push(`Business AMC: 4 h response, quarterly preventive visits (${inr(amcAnnualFee(d.value))}/year)`);
+  if (d.societyFlats) promises.push(`${d.societyFlats} flats × ${inr(d.perFlatPrice ?? 0)} per-flat kit`);
+  return {
+    bundle: d.recommendedBundle ?? d.title,
+    siteFindings: d.siteNotes || "No site assessment notes recorded.",
+    promises: promises.length ? promises : ["Standard installation and 12 months of HomeSphere Care"],
+    decisionMakers: [...sh.filter((x) => x.influence === "decision_maker").map((x) => `${x.name} (${x.role})`), ...d.decisionMakers],
+    specialInstructions: d.specialInstructions || "None",
+    preparedBy: by,
+  };
+}
+
+function fmtDay(d: Date) {
+  return d.toLocaleDateString("en-IN", { day: "numeric", month: "short", timeZone: "Asia/Kolkata" });
+}
+
 export async function generateProposal(ctx: Ctx, dealId: number) {
   const [d] = await db.select().from(schema.deals).where(eq(schema.deals.id, dealId));
   const [c] = await db.select().from(schema.customers).where(eq(schema.customers.id, d.customerId));
@@ -292,6 +388,11 @@ export async function generateProposal(ctx: Ctx, dealId: number) {
     bundle: d.recommendedBundle ?? d.title,
     value: Math.round(d.value * (1 - d.discountPct / 100)),
     businessName: c.businessName,
+    notes: [
+      d.amcIncluded ? `Include the HomeSphere Business AMC: 4-hour response and a quarterly preventive visit for ${inr(amcAnnualFee(d.value))} per year (12% of system value).` : "",
+      d.societyFlats ? `Society bulk quote: ${d.societyFlats} flats × ${inr(d.perFlatPrice ?? 0)}, volume discount ${d.discountPct}% already applied.` : "",
+      d.siteNotes ? `Site assessment: ${d.siteNotes}` : "",
+    ].filter(Boolean).join(" "),
   });
   await db.update(schema.deals).set({ proposalDraft: res.text }).where(eq(schema.deals.id, dealId));
   await recordRun(ctx, {
@@ -318,8 +419,9 @@ export async function sendQuote(ctx: Ctx, dealId: number, by: string, text?: str
       quoteSentAt: ctx.now,
       quoteExpiresAt: expires,
       lastContactAt: ctx.now,
-      stage: d.stage === "contact" || d.stage === "needs" || d.stage === "site_visit" ? "proposal" : d.stage,
-      stageEnteredAt: d.stage === "contact" || d.stage === "needs" || d.stage === "site_visit" ? ctx.now : d.stageEnteredAt,
+      firstContactAt: d.firstContactAt ?? ctx.now,
+      stage: ["contact", "needs", "recommendation", "site_visit"].includes(d.stage) ? "proposal" : d.stage,
+      stageEnteredAt: ["contact", "needs", "recommendation", "site_visit"].includes(d.stage) ? ctx.now : d.stageEnteredAt,
     })
     .where(eq(schema.deals.id, dealId));
   await sendMessage(ctx, {
@@ -384,8 +486,12 @@ export async function requestDiscount(ctx: Ctx, dealId: number, pct: number, by:
 
 export async function logContact(ctx: Ctx, dealId: number, note: string, by: string) {
   const [d] = await db.select().from(schema.deals).where(eq(schema.deals.id, dealId));
-  await db.update(schema.deals).set({ lastContactAt: ctx.now }).where(eq(schema.deals.id, dealId));
+  await db.update(schema.deals).set({ lastContactAt: ctx.now, firstContactAt: d.firstContactAt ?? ctx.now }).where(eq(schema.deals.id, dealId));
   await logActivity(ctx, { customerId: d.customerId, team: "sales", type: "call", title: `Call logged by ${by}`, detail: note, automationKey: "S4" });
+  if (!d.firstContactAt && d.firstContactDueAt) {
+    const late = ctx.now > d.firstContactDueAt;
+    await recordRun(ctx, { key: "S1", customerId: d.customerId, trigger: "First contact logged", conditions: [{ label: "Within first-contact SLA", passed: !late, value: `${Math.round((ctx.now.getTime() - d.createdAt.getTime()) / 3600_000)} h after hand-off` }], actions: ["Speed-to-lead clock stopped"], outcome: "executed" });
+  }
   await refreshDeal(ctx, dealId);
 }
 
@@ -393,7 +499,8 @@ export async function logContact(ctx: Ctx, dealId: number, note: string, by: str
 export async function decideNba(ctx: Ctx, dealId: number, accept: boolean, note: string, by: string) {
   const [d] = await db.select().from(schema.deals).where(eq(schema.deals.id, dealId));
   const [c] = await db.select().from(schema.customers).where(eq(schema.customers.id, d.customerId));
-  const code = nextBestAction({ ...d, segment: c.segment, serviceHold: c.serviceHold, stage: d.stage as Stage }, ctx.now)?.code;
+  const sh = await db.select().from(schema.stakeholders).where(eq(schema.stakeholders.dealId, dealId));
+  const code = nextBestAction(dealInput(d, c, sh), ctx.now)?.code;
   const actions: string[] = [];
   if (accept && code) {
     const first = c.name.split(" ")[0];
@@ -401,7 +508,7 @@ export async function decideNba(ctx: Ctx, dealId: number, accept: boolean, note:
       case "site_visit":
       case "consultant":
         await bookConsultant(ctx, dealId, `Accepted next-best action by ${by}`);
-        if (d.stage === "needs") await db.update(schema.deals).set({ stage: "site_visit", stageEnteredAt: ctx.now }).where(eq(schema.deals.id, dealId));
+        if (d.stage === "needs" || d.stage === "recommendation") await db.update(schema.deals).set({ stage: "site_visit", stageEnteredAt: ctx.now }).where(eq(schema.deals.id, dealId));
         actions.push("Consultant / site visit booked");
         break;
       case "send_proposal":
@@ -436,17 +543,29 @@ export async function decideNba(ctx: Ctx, dealId: number, accept: boolean, note:
         await sendQuote(ctx, dealId, by);
         actions.push("Revised proposal sent");
         break;
-      case "decision_maker":
-        await db.update(schema.deals).set({ decisionMakers: [...d.decisionMakers, "Owner / Director (to be confirmed)"] }).where(eq(schema.deals.id, dealId));
-        await logActivity(ctx, { customerId: c.id, team: "sales", type: "task", title: "Call scheduled with the decision maker", detail: `Task created for ${by}`, automationKey: "S5" });
-        actions.push("Decision-maker call task created");
+      case "decision_maker": {
+        const dm = sh.find((x) => x.influence === "decision_maker" && !x.contacted);
+        if (dm) {
+          await db.update(schema.stakeholders).set({ contacted: true }).where(eq(schema.stakeholders.id, dm.id));
+          await logActivity(ctx, { customerId: c.id, team: "sales", type: "call", title: `Decision maker called: ${dm.name} (${dm.role})`, detail: `Logged by ${by}`, automationKey: "S5" });
+          actions.push(`Call with ${dm.name} logged`);
+        } else {
+          await db.insert(schema.stakeholders).values({ dealId, name: "Owner / Director (to be confirmed)", role: "owner", influence: "decision_maker", createdAt: ctx.now });
+          await logActivity(ctx, { customerId: c.id, team: "sales", type: "task", title: "Decision maker to be identified and called", detail: `Task created for ${by}`, automationKey: "S5" });
+          actions.push("Decision-maker added to stakeholders, call task created");
+        }
+        break;
+      }
+      case "recommend":
+        await changeStage(ctx, dealId, "recommendation", by);
+        actions.push("Recommended bundle shared");
         break;
       case "needs_call":
         await changeStage(ctx, dealId, "needs", by);
         actions.push("Moved to need assessment");
         break;
       case "advance": {
-        const order: Stage[] = ["contact", "needs", "site_visit", "proposal", "negotiation", "won"];
+        const order: Stage[] = ["contact", "needs", "recommendation", "site_visit", "proposal", "negotiation", "won"];
         const next = order[Math.min(order.indexOf(d.stage as Stage) + 1, order.length - 1)];
         await changeStage(ctx, dealId, next, by);
         actions.push(`Moved to ${STAGE_LABEL[next]}`);
@@ -485,16 +604,25 @@ export async function salesDaily(ctx: Ctx) {
   const cmap = new Map(customers.map((c) => [c.id, c]));
   const reps = await db.select().from(schema.reps);
   const rmap = new Map(reps.map((r) => [r.id, r]));
+  const shAll = open.length ? await db.select().from(schema.stakeholders).where(inArray(schema.stakeholders.dealId, open.map((d) => d.id))) : [];
+  const shMap = new Map<number, StakeholderRow[]>();
+  for (const x of shAll) shMap.set(x.dealId, [...(shMap.get(x.dealId) ?? []), x]);
+  const s3On = ctx.mode === "onesphere" && (await isEnabled("S3"));
+  const guardOn = ctx.mode === "onesphere" && (s3On || (await isEnabled("S5")));
+  const guard: ContactGuard = guardOn ? await loadContactGuard(ctx) : () => ({ defer: false, reason: "" });
   let reminders = 0;
   for (const d of open) {
     const c = cmap.get(d.customerId);
     if (!c) continue;
-    if (ctx.mode === "onesphere" && (await isEnabled("S3"))) {
+    if (s3On) {
       const contactedRecently = d.lastContactAt && ctx.now.getTime() - d.lastContactAt.getTime() < 2 * DAY;
       const first = c.name.split(" ")[0];
       if (d.quoteSentAt && ctx.now.getTime() - d.quoteSentAt.getTime() >= 3 * DAY && (await once(`s3-q3-${d.id}-${d.quoteSentAt.getTime()}`))) {
         if (c.serviceHold) {
           await recordRun(ctx, { key: "S3", customerId: c.id, trigger: "Quote unanswered 3 days", conditions: [{ label: "Service hold", passed: true, value: c.serviceHoldReason ?? "" }], actions: ["Reminder suppressed — service issue first"], outcome: "suppressed" });
+        } else if (guard(c.id).defer) {
+          await recordRun(ctx, { key: "S3", customerId: c.id, trigger: "Quote unanswered 3 days", conditions: [{ label: "Global contact guard", passed: true, value: guard(c.id).reason }], actions: [guard(c.id).reason], outcome: "suppressed" });
+          await logActivity(ctx, { customerId: c.id, team: "sales", type: "suppressed", title: guard(c.id).reason, detail: "Quote reminder held for a day", automationKey: "S3" });
         } else if (!contactedRecently) {
           await sendMessage(ctx, {
             customerId: c.id,
@@ -521,7 +649,7 @@ export async function salesDaily(ctx: Ctx) {
       }
       if (d.quoteExpiresAt) {
         const left = (d.quoteExpiresAt.getTime() - ctx.now.getTime()) / DAY;
-        if (left >= 0 && left <= 2 && !c.serviceHold && (await once(`s3-exp-${d.id}-${d.quoteExpiresAt.getTime()}`))) {
+        if (left >= 0 && left <= 2 && !c.serviceHold && !guard(c.id).defer && (await once(`s3-exp-${d.id}-${d.quoteExpiresAt.getTime()}`))) {
           await sendMessage(ctx, {
             customerId: c.id,
             channel: "whatsapp",
@@ -553,7 +681,7 @@ export async function salesDaily(ctx: Ctx) {
         });
       }
     }
-    await refreshDeal(ctx, d.id);
+    await refreshDealWith(ctx, d, c, shMap.get(d.id) ?? [], guardOn ? guard : undefined);
   }
   if (ctx.mode === "onesphere" && open.length) {
     await recordRun(ctx, {
@@ -567,15 +695,108 @@ export async function salesDaily(ctx: Ctx) {
   return reminders;
 }
 
-export async function reassignDeal(ctx: Ctx, dealId: number, by: string) {
+export async function reassignDeal(ctx: Ctx, dealId: number, by: string, reason = `Manager override by ${by}`) {
   const [d] = await db.select().from(schema.deals).where(eq(schema.deals.id, dealId));
-  if (!d?.leadId) return;
-  const [lead] = await db.select().from(schema.leads).where(eq(schema.leads.id, d.leadId));
+  if (!d) return null;
+  const [lead] = d.leadId ? await db.select().from(schema.leads).where(eq(schema.leads.id, d.leadId)) : [];
   const [c] = await db.select().from(schema.customers).where(eq(schema.customers.id, d.customerId));
   const reps = (await repsWithLoad()).filter((r) => r.id !== d.repId);
-  const res = allocateRep({ segment: c.segment, value: d.value, city: c.city, interest: lead.productInterest }, reps);
-  if (!res) return;
+  const res = allocateRep({ segment: c.segment, value: d.value, city: c.city, interest: lead?.productInterest ?? "camera", propertyType: c.propertyType }, reps);
+  if (!res) return null;
   await db.update(schema.deals).set({ repId: res.rep.id }).where(eq(schema.deals.id, dealId));
-  await db.update(schema.leads).set({ assignedRepId: res.rep.id }).where(eq(schema.leads.id, d.leadId));
-  await logActivity(ctx, { customerId: c.id, team: "sales", type: "allocation", title: `Reassigned to ${res.rep.name}`, detail: `Manager override by ${by}`, automationKey: "S1" });
+  if (d.leadId) await db.update(schema.leads).set({ assignedRepId: res.rep.id }).where(eq(schema.leads.id, d.leadId));
+  await logActivity(ctx, { customerId: c.id, team: "sales", type: "allocation", title: `Reassigned to ${res.rep.name}`, detail: reason, automationKey: "S1" });
+  return res.rep;
+}
+
+/** S1 — speed to lead: alert the rep at the first-contact deadline, reassign at 2× the deadline. Bulk, hourly. */
+export async function checkFirstContact(ctx: Ctx) {
+  const pending = await db
+    .select()
+    .from(schema.deals)
+    .where(and(isNull(schema.deals.firstContactAt), isNotNull(schema.deals.firstContactDueAt), notInArray(schema.deals.stage, ["won", "lost"])));
+  if (!pending.length) return { alerted: 0, reassigned: 0 };
+  if (ctx.mode === "legacy" || !(await isEnabled("S1"))) return { alerted: 0, reassigned: 0 };
+  const reps = new Map((await db.select().from(schema.reps)).map((r) => [r.id, r]));
+  let alerted = 0;
+  let reassigned = 0;
+  for (const d of pending) {
+    const status = firstContactStatus(d, ctx.now);
+    const repName = reps.get(d.repId ?? 0)?.name ?? "Unassigned";
+    if (status === "alert" && (await once(`s1-fc-alert-${d.id}`))) {
+      await notify(ctx, { team: "sales", title: "First contact due now", body: `${d.title} · ${repName} — call the customer now`, severity: "warning", link: `/sales/deals/${d.id}` });
+      await recordRun(ctx, { key: "S1", customerId: d.customerId, trigger: "First-contact deadline reached", conditions: [{ label: "No call, quote or message logged", passed: true }], actions: [`${repName} alerted`], humanStep: "Rep calls the customer", outcome: "executed" });
+      alerted++;
+    }
+    if (status === "reassign" && (await once(`s1-fc-reassign-${d.id}`))) {
+      const reason = "Reassigned: no first contact within SLA";
+      const to = await reassignDeal(ctx, d.id, "S1 automation", reason);
+      await notify(ctx, { team: "manager", title: "Lead reassigned — no first contact", body: `${d.title}: ${repName} → ${to?.name ?? "no rep free"}`, severity: "critical", link: `/sales/deals/${d.id}` });
+      await recordRun(ctx, {
+        key: "S1",
+        customerId: d.customerId,
+        trigger: "2× first-contact SLA passed",
+        conditions: [{ label: "Hours since hand-off", passed: true, value: `${Math.round((ctx.now.getTime() - d.createdAt.getTime()) / 3600_000)} h` }],
+        actions: [reason, `${repName} → ${to?.name ?? "—"}`, "Sales manager notified"],
+        humanStep: "Manager can override the reassignment",
+        outcome: "executed",
+      });
+      reassigned++;
+    }
+  }
+  return { alerted, reassigned };
+}
+
+/** Stakeholder map on a deal (S5 uses it for the "call the decision maker" rule). */
+export async function addStakeholder(ctx: Ctx, dealId: number, v: { name: string; role: StakeholderRow["role"]; influence: StakeholderRow["influence"] }, by: string) {
+  const [d] = await db.select().from(schema.deals).where(eq(schema.deals.id, dealId));
+  if (!d) throw new Error("Deal not found");
+  await db.insert(schema.stakeholders).values({ dealId, ...v, createdAt: ctx.now });
+  await logActivity(ctx, { customerId: d.customerId, team: "sales", type: "stakeholder", title: `Stakeholder added: ${v.name} (${v.role}, ${v.influence.replace("_", " ")})`, detail: `By ${by}`, automationKey: "S5" });
+  await refreshDeal(ctx, dealId);
+}
+
+export async function markStakeholderContacted(ctx: Ctx, id: number, by: string) {
+  const [x] = await db.select().from(schema.stakeholders).where(eq(schema.stakeholders.id, id));
+  if (!x) throw new Error("Stakeholder not found");
+  await db.update(schema.stakeholders).set({ contacted: true }).where(eq(schema.stakeholders.id, id));
+  const [d] = await db.select().from(schema.deals).where(eq(schema.deals.id, x.dealId));
+  await db.update(schema.deals).set({ lastContactAt: ctx.now, firstContactAt: d.firstContactAt ?? ctx.now }).where(eq(schema.deals.id, d.id));
+  await logActivity(ctx, { customerId: d.customerId, team: "sales", type: "call", title: `Contacted ${x.name} (${x.role})`, detail: `By ${by}`, automationKey: "S5" });
+  await refreshDeal(ctx, d.id);
+}
+
+/** Site assessment notes and special instructions — they travel to the installer in the handover pack. */
+export async function saveSiteNotes(ctx: Ctx, dealId: number, siteNotes: string, specialInstructions: string, by: string) {
+  const [d] = await db.select().from(schema.deals).where(eq(schema.deals.id, dealId));
+  await db.update(schema.deals).set({ siteNotes, specialInstructions }).where(eq(schema.deals.id, dealId));
+  await logActivity(ctx, { customerId: d.customerId, team: "sales", type: "note", title: "Site assessment notes updated", detail: `${siteNotes}${specialInstructions ? `\nSpecial instructions: ${specialInstructions}` : ""}\nBy ${by}` });
+}
+
+/** Residential society — flats × per-flat kit price, volume discount up to 10% without approval. */
+export async function societyBulkQuote(ctx: Ctx, dealId: number, flats: number, perFlat: number, by: string) {
+  const [d] = await db.select().from(schema.deals).where(eq(schema.deals.id, dealId));
+  const [c] = await db.select().from(schema.customers).where(eq(schema.customers.id, d.customerId));
+  const q = societyQuote(flats, perFlat);
+  const rec = recommendBundle({ segment: c.segment, interest: "camera", owned: c.products, propertyType: c.propertyType, value: q.gross, flats });
+  await db
+    .update(schema.deals)
+    .set({ societyFlats: flats, perFlatPrice: perFlat, value: q.gross, discountPct: q.discountPct, discountStatus: q.discountPct ? "approved" : null, recommendedBundle: rec.bundle, bundleWhy: rec.why, amcIncluded: rec.amc, lastContactAt: ctx.now, firstContactAt: d.firstContactAt ?? ctx.now })
+    .where(eq(schema.deals.id, dealId));
+  await recordRun(ctx, {
+    key: "S2",
+    customerId: c.id,
+    trigger: "Society bulk quote",
+    conditions: [
+      { label: "Residential society", passed: isSociety(c.propertyType), value: c.businessName ?? c.propertyType },
+      { label: "Flats", passed: true, value: String(flats) },
+      { label: "Volume discount ≤ 10% → no approval", passed: true, value: `${q.discountPct}%` },
+    ],
+    actions: [`${flats} × ${inr(perFlat)} = ${inr(q.gross)}`, `Volume discount ${q.discountPct}% → ${inr(q.net)}`, ...(rec.amc ? [`AMC ${inr(rec.amcFee)}/year offered`] : [])],
+    humanStep: `Quote prepared by ${by}`,
+    outcome: "executed",
+  });
+  await logActivity(ctx, { customerId: c.id, team: "sales", type: "quote", title: `Society bulk quote: ${flats} flats → ${inr(q.net)}`, detail: `${inr(perFlat)} per flat, ${q.discountPct}% volume discount (no approval needed)`, automationKey: "S2" });
+  await refreshDeal(ctx, dealId);
+  return q;
 }

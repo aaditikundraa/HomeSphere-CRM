@@ -1,3 +1,4 @@
+import { fmtOffset } from "@/components/ui";
 import { Suspense } from "react";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { LogOut, CalendarClock } from "lucide-react";
@@ -33,7 +34,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
           <div className="hidden items-center gap-1.5 rounded-lg bg-canvas px-2.5 py-1.5 text-xs text-muted md:flex" title="Demo clock — fast-forward from the Demo control panel">
             <CalendarClock size={14} />
             {ctx.now.toLocaleDateString("en-IN", { weekday: "short", day: "numeric", month: "short", year: "numeric", timeZone: "Asia/Kolkata" })}
-            {ctx.offsetDays > 0 && <span className="rounded bg-amber-100 px-1 font-semibold text-amber-800">+{ctx.offsetDays}d</span>}
+            {ctx.offsetDays > 0 && <span className="rounded bg-amber-100 px-1 font-semibold text-amber-800">+{fmtOffset(ctx.offsetDays)}</span>}
           </div>
           <div className="flex-1" />
           <NotificationBell />

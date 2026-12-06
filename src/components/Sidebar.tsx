@@ -4,8 +4,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
   LayoutDashboard, Megaphone, Send, Briefcase, KanbanSquare, Headset, Bot, Truck, Users, Mail,
-  CheckCircle2, Workflow, ScrollText, FlaskConical, ClipboardCheck,
-} from "lucide-react";
+  CheckCircle2, Workflow, ScrollText, FlaskConical, ClipboardCheck, BarChart3 } from "lucide-react";
 
 type Item = { href: string; label: string; icon: React.ElementType; badge?: number };
 type Group = { title: string; team?: string; color?: string; items: Item[] };
@@ -19,7 +18,7 @@ export function Sidebar({ team, approvals }: { team: string; approvals: number }
     { title: "Service", team: "service", color: "#3F9A96", items: [{ href: "/service", label: "Service hub", icon: Headset }, { href: "/service/chat", label: "WhatsApp bot", icon: Bot }, { href: "/service/visits", label: "Field visits", icon: Truck }] },
     { title: "Shared", items: [{ href: "/customers", label: "Customer 360", icon: Users }, { href: "/inbox", label: "Message centre", icon: Mail }, { href: "/approvals", label: "Approvals", icon: CheckCircle2, badge: approvals }] },
     { title: "Automation", items: [{ href: "/automations", label: "Automation studio", icon: Workflow }, { href: "/automations/log", label: "Automation log", icon: ScrollText }] },
-    { title: "Presentation", items: [{ href: "/demo", label: "Demo control panel", icon: FlaskConical }, { href: "/coverage", label: "Brief coverage", icon: ClipboardCheck }] },
+    { title: "Presentation", items: [{ href: "/demo", label: "Demo control panel", icon: FlaskConical }, { href: "/coverage", label: "Brief coverage", icon: ClipboardCheck }, { href: "/metrics", label: "Success metrics", icon: BarChart3 }] },
   ];
   const isActive = (href: string) => (href === "/" ? path === "/" : path === href || (path.startsWith(href + "/") && !groups.some((g) => g.items.some((i) => i.href !== href && i.href.startsWith(href + "/") && path.startsWith(i.href)))));
   return (
@@ -65,7 +64,7 @@ export function Sidebar({ team, approvals }: { team: string; approvals: number }
 export function MobileNav() {
   const links = [
     ["/", "Overview"], ["/marketing", "Marketing"], ["/sales", "Sales"], ["/service", "Service"], ["/customers", "Customers"],
-    ["/approvals", "Approvals"], ["/automations", "Automations"], ["/demo", "Demo"], ["/coverage", "Coverage"],
+    ["/approvals", "Approvals"], ["/automations", "Automations"], ["/demo", "Demo"], ["/coverage", "Coverage"], ["/metrics", "Metrics"],
   ];
   return (
     <div className="flex gap-1 overflow-x-auto border-b border-line bg-white px-3 py-2 lg:hidden">

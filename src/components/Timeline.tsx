@@ -3,8 +3,9 @@ import { db, schema } from "@/db";
 import { TEAM_META } from "@/lib/engine/catalog";
 import { AutomationTag, Chip, fmtDate } from "./ui";
 import { Mail, MessageCircle, Phone, Activity, Ban } from "lucide-react";
+import { customerRepliedAction } from "@/app/actions";
 
-export async function Timeline({ customerId, team, limit = 60 }: { customerId: number; team?: string; limit?: number }) {
+export async function Timeline({ customerId, team, limit = 60, back }: { customerId: number; team?: string; limit?: number; back?: string }) {
   const [acts, comms] = await Promise.all([
     db.select().from(schema.activities).where(eq(schema.activities.customerId, customerId)).orderBy(desc(schema.activities.createdAt), desc(schema.activities.id)).limit(limit),
     db.select().from(schema.communications).where(eq(schema.communications.customerId, customerId)).orderBy(desc(schema.communications.createdAt), desc(schema.communications.id)).limit(limit),
@@ -58,7 +59,18 @@ export async function Timeline({ customerId, team, limit = 60 }: { customerId: n
               </div>
               <div className={`mt-1 whitespace-pre-line text-xs ${c.status === "suppressed" ? "text-amber-900 line-through decoration-amber-400" : "text-[#46455f]"}`}>{c.body.length > 320 ? c.body.slice(0, 320) + "…" : c.body}</div>
               {c.statusNote && <div className="mt-1 text-[11px] text-muted">{c.statusNote}</div>}
-              <div className="mt-1 text-[11px] text-[#a3a2b8]">{fmtDate(c.createdAt, true)} · {c.sentBy}</div>
+              <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px] text-[#a3a2b8]">
+                <span>{fmtDate(c.createdAt, true)} · {c.sentBy}</span>
+                {c.repliedAt ? (
+                  <Chip tone="green">customer replied {fmtDate(c.repliedAt, true)}</Chip>
+                ) : back && c.status === "sent" && (c.kind === "offer" || c.kind === "survey" || c.kind === "onboarding") ? (
+                  <form action={customerRepliedAction}>
+                    <input type="hidden" name="communicationId" value={c.id} />
+                    <input type="hidden" name="back" value={back} />
+                    <button className="font-semibold text-brand-teal-dark hover:underline">Customer replied</button>
+                  </form>
+                ) : null}
+              </div>
             </div>
           </li>
         );

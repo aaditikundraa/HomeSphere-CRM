@@ -35,6 +35,19 @@ export const reps = pgTable("reps", {
   conversionRate: doublePrecision("conversion_rate").notNull().default(0.2),
   capacity: integer("capacity").notNull().default(60),
   maxDealValue: integer("max_deal_value").notNull().default(100000),
+  industries: jsonb("industries").$type<string[]>().notNull().default([]),
+});
+
+export type Entitlement = "none" | "care" | "amc";
+
+/** Named service agents (V1 assignment, V4 escalation matrix). */
+export const serviceAgents = pgTable("service_agents", {
+  id: serial("id").primaryKey(),
+  name: text("name").notNull(),
+  skills: jsonb("skills").$type<string[]>().notNull().default([]),
+  city: text("city").notNull(),
+  capacity: integer("capacity").notNull().default(8),
+  level: text("level").$type<"agent" | "lead" | "manager">().notNull().default("agent"),
 });
 
 export const customers = pgTable("customers", {
@@ -66,6 +79,14 @@ export const customers = pgTable("customers", {
   serviceHoldReason: text("service_hold_reason"),
   consentMarketing: boolean("consent_marketing").notNull().default(true),
   accountOwnerId: integer("account_owner_id"),
+  entitlement: text("entitlement").$type<Entitlement>().notNull().default("none"),
+  entitlementEndsAt: timestamp("entitlement_ends_at"),
+  appActivatedAt: timestamp("app_activated_at"),
+  onboardingStartedAt: timestamp("onboarding_started_at"),
+  lastPreventiveVisitAt: timestamp("last_preventive_visit_at"),
+  lastNps: integer("last_nps"),
+  lastReviewAskAt: timestamp("last_review_ask_at"),
+  flats: integer("flats"),
   createdAt: timestamp("created_at").defaultNow().notNull(),
 });
 
@@ -90,6 +111,7 @@ export const leads = pgTable("leads", {
   handoffPriority: text("handoff_priority"),
   handoffSummary: text("handoff_summary"),
   isExistingCustomer: boolean("is_existing_customer").notNull().default(false),
+  mode: text("mode"),
   createdAt: timestamp("created_at").notNull(),
   lastActivityAt: timestamp("last_activity_at").notNull(),
 });
@@ -110,7 +132,7 @@ export const deals = pgTable("deals", {
   title: text("title").notNull(),
   value: integer("value").notNull(),
   stage: text("stage")
-    .$type<"contact" | "needs" | "site_visit" | "proposal" | "negotiation" | "won" | "lost">()
+    .$type<"contact" | "needs" | "recommendation" | "site_visit" | "proposal" | "negotiation" | "won" | "lost">()
     .notNull()
     .default("contact"),
   probability: integer("probability").notNull().default(10),
@@ -132,6 +154,26 @@ export const deals = pgTable("deals", {
   nbaStatus: text("nba_status"),
   stalled: boolean("stalled").notNull().default(false),
   pinned: boolean("pinned").notNull().default(false),
+  bundleWhy: jsonb("bundle_why").$type<string[]>().notNull().default([]),
+  firstContactDueAt: timestamp("first_contact_due_at"),
+  firstContactAt: timestamp("first_contact_at"),
+  siteNotes: text("site_notes"),
+  specialInstructions: text("special_instructions"),
+  societyFlats: integer("society_flats"),
+  perFlatPrice: integer("per_flat_price"),
+  amcIncluded: boolean("amc_included").notNull().default(false),
+  mode: text("mode"),
+  createdAt: timestamp("created_at").notNull(),
+});
+
+/** Segment D / society stakeholder map (S5 "Call the decision maker"). */
+export const stakeholders = pgTable("stakeholders", {
+  id: serial("id").primaryKey(),
+  dealId: integer("deal_id").notNull(),
+  name: text("name").notNull(),
+  role: text("role").$type<"owner" | "finance" | "operations" | "it" | "other">().notNull().default("other"),
+  influence: text("influence").$type<"decision_maker" | "influencer" | "user">().notNull().default("influencer"),
+  contacted: boolean("contacted").notNull().default(false),
   createdAt: timestamp("created_at").notNull(),
 });
 
@@ -155,6 +197,15 @@ export const tickets = pgTable("tickets", {
   isComplaint: boolean("is_complaint").notNull().default(false),
   queue: text("queue").notNull().default("General support"),
   slaDueAt: timestamp("sla_due_at"),
+  slaHours: doublePrecision("sla_hours"),
+  assignedAgentId: integer("assigned_agent_id"),
+  agentReason: jsonb("agent_reason").$type<string[]>().notNull().default([]),
+  escalationLevel: integer("escalation_level").notNull().default(0),
+  firstResponseAt: timestamp("first_response_at"),
+  surveySentAt: timestamp("survey_sent_at"),
+  csat: integer("csat"),
+  nps: integer("nps"),
+  mode: text("mode"),
   createdAt: timestamp("created_at").notNull(),
   resolvedAt: timestamp("resolved_at"),
 });
@@ -173,7 +224,7 @@ export const appointments = pgTable("appointments", {
   customerId: integer("customer_id").notNull(),
   dealId: integer("deal_id"),
   ticketId: integer("ticket_id"),
-  type: text("type").$type<"installation" | "site_visit" | "repair">().notNull(),
+  type: text("type").$type<"installation" | "site_visit" | "repair" | "preventive">().notNull(),
   technician: text("technician").notNull(),
   scheduledAt: timestamp("scheduled_at").notNull(),
   status: text("status")
@@ -181,8 +232,21 @@ export const appointments = pgTable("appointments", {
     .notNull()
     .default("scheduled"),
   priority: boolean("priority").notNull().default(false),
+  note: text("note"),
+  handover: jsonb("handover").$type<HandoverPack | null>(),
+  rescheduledFromId: integer("rescheduled_from_id"),
+  mode: text("mode"),
   createdAt: timestamp("created_at").notNull(),
 });
+
+export type HandoverPack = {
+  bundle: string;
+  siteFindings: string;
+  promises: string[];
+  decisionMakers: string[];
+  specialInstructions: string;
+  preparedBy: string;
+};
 
 export const communications = pgTable("communications", {
   id: serial("id").primaryKey(),
@@ -199,6 +263,8 @@ export const communications = pgTable("communications", {
   automationKey: text("automation_key"),
   sentBy: text("sent_by").notNull().default("Automation"),
   mode: text("mode").notNull().default("onesphere"),
+  kind: text("kind"),
+  repliedAt: timestamp("replied_at"),
   createdAt: timestamp("created_at").notNull(),
 });
 

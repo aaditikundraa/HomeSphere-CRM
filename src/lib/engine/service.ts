@@ -1,9 +1,32 @@
 import { db, schema } from "@/db";
-import { and, desc, eq, gte, inArray, ne } from "drizzle-orm";
-import { Ctx, DAY, inr, isEnabled, logActivity, notify, once, recordRun, requestApproval, sendMessage } from "../core";
+import { and, desc, eq, gte, inArray, ne, sql } from "drizzle-orm";
+import { Ctx, ContactGuard, DAY, inr, isEnabled, loadContactGuard, logActivity, notify, once, recordRun, requestApproval, sendMessage } from "../core";
 import { analyseSentiment, chatbotReply } from "../ai";
-import { TICKET_CATEGORIES, churnScore, growthOpportunity, healthGate, ticketPriority } from "./scoring";
+import {
+  AgentInfo,
+  ESCALATION_LABEL,
+  TICKET_CATEGORIES,
+  churnScore,
+  escalationTarget,
+  growthOpportunity,
+  healthGate,
+  pickAgent,
+  ticketPriority,
+} from "./scoring";
 import { createEnquiry } from "./marketing";
+import type { HandoverPack } from "@/db/schema";
+
+/** Service agents with their current open-ticket load (2 queries). */
+export async function agentsWithLoad(): Promise<AgentInfo[]> {
+  const agents = await db.select().from(schema.serviceAgents);
+  const loads = await db
+    .select({ agentId: schema.tickets.assignedAgentId, n: sql<number>`count(*)::int` })
+    .from(schema.tickets)
+    .where(ne(schema.tickets.status, "resolved"))
+    .groupBy(schema.tickets.assignedAgentId);
+  const m = new Map(loads.map((l) => [l.agentId, Number(l.n)]));
+  return agents.map((a) => ({ ...a, openLoad: m.get(a.id) ?? 0 }));
+}
 
 
 export async function createTicket(
@@ -36,6 +59,8 @@ export async function createTicket(
   let reasons: string[] = ["Legacy: first-in-first-out queue"];
   let queue = "General queue";
   let slaHours = 24;
+  let agent: { id: number; name: string } | null = null;
+  let agentReason: string[] = [];
   const legacy = ctx.mode === "legacy" || !(await isEnabled("V1"));
   if (!legacy) {
     const p = ticketPriority({
@@ -46,13 +71,20 @@ export async function createTicket(
       createdAt,
       complaints30,
       sentiment,
+      entitlement: c.entitlement,
     });
     priority = p.priority;
     score = p.score;
     reasons = p.reasons;
     queue = p.queue;
     slaHours = p.slaHours;
+    const pick = pickAgent({ category: input.category, city: c.city, segment: c.segment }, await agentsWithLoad());
+    if (pick) {
+      agent = pick.agent;
+      agentReason = pick.reasons;
+    }
   }
+  const acknowledged = !legacy && input.source !== "chatbot";
 
   const [t] = await db
     .insert(schema.tickets)
@@ -70,6 +102,11 @@ export async function createTicket(
       isComplaint,
       queue,
       slaDueAt: new Date(createdAt.getTime() + slaHours * 3600_000),
+      slaHours,
+      assignedAgentId: agent?.id ?? null,
+      agentReason,
+      firstResponseAt: acknowledged ? createdAt : null,
+      mode: ctx.mode,
       createdAt,
     })
     .returning();
@@ -108,11 +145,13 @@ export async function createTicket(
       { label: "Segment", passed: true, value: c.segment },
       { label: "Complaints in last 30 days", passed: complaints30 > 0, value: String(complaints30) },
       { label: `Sentiment (${by === "ai" ? "AI" : "rules"})`, passed: sentiment === "negative" || sentiment === "very_negative", value: sentiment.replace("_", " ") },
+      { label: "Entitlement", passed: c.entitlement !== "none", value: c.entitlement === "amc" ? "Business AMC (4 h SLA)" : c.entitlement === "care" ? "HomeSphere Care" : "none" },
       { label: "Priority score", passed: true, value: `${score} → ${priority}` },
     ],
     actions: [
       `Priority ${priority} · SLA ${slaHours} h`,
       `Routed to ${queue}`,
+      agent ? `Assigned to ${agent.name} — ${agentReason.filter((r) => !r.includes("(+0)")).join(", ")}` : "No agent available — team queue",
       ...reasons,
       `Customer 360 attached: ${inr(c.lifetimeValue)} lifetime · ${c.referralsCount} referrals · ${complaints30} recent complaints · ${openDeals.length} open sales deals`,
     ],
@@ -123,7 +162,7 @@ export async function createTicket(
   await notify(ctx, {
     team: "service",
     title: `${priority === "P1" ? "🚨 " : ""}${priority} ticket: ${c.businessName ?? c.name}`,
-    body: `${input.subject} · ${queue}`,
+    body: `${input.subject} · ${queue}${agent ? ` · ${agent.name}` : ""}`,
     severity: priority === "P1" ? "critical" : priority === "P2" ? "warning" : "info",
     link: `/service/tickets/${t.id}`,
   });
@@ -290,21 +329,13 @@ export async function resolveTicket(ctx: Ctx, ticketId: number, csat: number | n
     }
   }
 
-  if (csat != null && csat >= 9 && ctx.mode === "onesphere" && openRisk.length === 0 && (await isEnabled("M4")) && (await once(`m4-ref-ask-${c.id}`))) {
-    await sendMessage(ctx, {
-      customerId: c.id,
-      channel: "whatsapp",
-      body: `Thank you for the ${csat}/10, ${c.name.split(" ")[0]}! If a friend or neighbour is thinking about home security, share your referral link — they get ₹2,000 off and you get ₹2,000 credit when they install: homesphere.in/r/${c.id}`,
-      automationKey: "M4",
-    });
-    await recordRun(ctx, {
-      key: "M4",
-      customerId: c.id,
-      trigger: "CSAT received",
-      conditions: [{ label: "CSAT ≥ 9", passed: true, value: `${csat}/10` }, { label: "No open complaint", passed: true }],
-      actions: ["Referral invitation sent"],
-      outcome: "executed",
-    });
+  // Satisfaction loop: a manual CSAT is routed straight away; otherwise the survey goes out automatically.
+  const { routeSurvey, sendSurvey } = await import("./lifecycle");
+  if (csat != null) {
+    await db.update(schema.tickets).set({ csat }).where(eq(schema.tickets.id, ticketId));
+    await routeSurvey(ctx, c.id, csat, null);
+  } else if (ctx.mode === "onesphere" && !t.surveySentAt) {
+    await sendSurvey(ctx, ticketId);
   }
 }
 
@@ -338,12 +369,12 @@ export async function socialMention(ctx: Ctx, customerId: number, text: string) 
 }
 
 /** V3 — installation scheduling. */
-export async function scheduleInstallation(ctx: Ctx, customerId: number, dealId: number | null) {
+export async function scheduleInstallation(ctx: Ctx, customerId: number, dealId: number | null, handover: HandoverPack | null = null) {
   const when = new Date(ctx.now.getTime() + 3 * DAY);
   when.setUTCHours(4, 30, 0, 0); // 10:00 IST
   const techs = ["Suresh Yadav", "Imran Khan", "Ravi Teja", "Manoj Patil", "Anil Kumar"];
   const technician = techs[customerId % techs.length];
-  const [a] = await db.insert(schema.appointments).values({ customerId, dealId, type: "installation", technician, scheduledAt: when, createdAt: ctx.now }).returning();
+  const [a] = await db.insert(schema.appointments).values({ customerId, dealId, type: "installation", technician, scheduledAt: when, handover, mode: ctx.mode, createdAt: ctx.now }).returning();
   await sendMessage(ctx, {
     customerId,
     channel: "email",
@@ -357,7 +388,7 @@ export async function scheduleInstallation(ctx: Ctx, customerId: number, dealId:
     customerId,
     trigger: "Deal won",
     conditions: [{ label: "Installation required", passed: true }],
-    actions: ["Installation job created", "Slot confirmed by email", "Reminders scheduled (24 h, 2 h, ETA)"],
+    actions: ["Installation job created", "Slot confirmed by email", "Reminders scheduled (24 h, 2 h, ETA)", ...(handover ? [`Handover pack attached for ${technician}: ${handover.decisionMakers.length} decision maker(s), ${handover.promises.length} promise(s)`] : [])],
     outcome: "executed",
   });
   return a;
@@ -379,7 +410,7 @@ export async function appointmentMissed(ctx: Ctx, appointmentId: number) {
   }
   const next = new Date(ctx.now.getTime() + 1 * DAY);
   next.setUTCHours(3, 30, 0, 0); // 9:00 IST first slot
-  await db.insert(schema.appointments).values({ customerId: c.id, dealId: a.dealId, type: a.type, technician: "Senior technician — Deepak Sharma", scheduledAt: next, priority: true, createdAt: ctx.now });
+  await db.insert(schema.appointments).values({ customerId: c.id, dealId: a.dealId, type: a.type, technician: "Senior technician — Deepak Sharma", scheduledAt: next, priority: true, rescheduledFromId: a.id, mode: ctx.mode, createdAt: ctx.now });
   await sendMessage(ctx, {
     customerId: c.id,
     channel: "whatsapp",
@@ -436,6 +467,7 @@ export async function serviceDaily(ctx: Ctx) {
 
   let atRisk = 0;
   let offers = 0;
+  const guard: ContactGuard = ctx.mode === "onesphere" && (await isEnabled("V5")) ? await loadContactGuard(ctx) : () => ({ defer: false, reason: "" });
   for (const c of customers) {
     const ct = tickets.filter((t) => t.customerId === c.id);
     const open = ct.filter((t) => t.status !== "resolved");
@@ -565,6 +597,14 @@ export async function serviceDaily(ctx: Ctx) {
       }
       continue;
     }
+    const cg = guard(c.id);
+    if (cg.defer) {
+      if (await once(`${key}-deferred-${Math.floor(ctx.now.getTime() / DAY)}`)) {
+        await recordRun(ctx, { key: "V5", customerId: c.id, trigger: "Daily growth check", conditions: [{ label: `Opportunity: ${offer.title}`, passed: true }, { label: "Global contact guard", passed: false, value: cg.reason }], actions: [cg.reason], outcome: "suppressed" });
+        await logActivity(ctx, { customerId: c.id, team: "service", type: "suppressed", title: cg.reason, detail: `Offer held for a day: ${offer.product}`, automationKey: "V5" });
+      }
+      continue;
+    }
     if (!(await once(key))) continue;
     offers++;
     const vip = c.segment === "C" || c.segment === "D";
@@ -580,7 +620,7 @@ export async function serviceDaily(ctx: Ctx) {
         recommendation: `Account owner reviews and sends the ${offer.product} suggestion personally.`,
       });
     } else {
-      await sendMessage(ctx, { customerId: c.id, channel: "email", subject: offer.title.split("→").pop()!.trim(), body: offer.message, automationKey: "V5" });
+      await sendMessage(ctx, { customerId: c.id, channel: "email", subject: offer.title.split("→").pop()!.trim(), body: offer.message, automationKey: "V5", kind: "offer" });
     }
     await recordRun(ctx, {
       key: "V5",
@@ -641,6 +681,97 @@ export async function newBranch(ctx: Ctx, customerId: number, branchCity: string
   });
 }
 
+/** V1 — a service user moves the ticket to another agent. */
+export async function reassignAgent(ctx: Ctx, ticketId: number, agentId: number, by: string) {
+  const [t] = await db.select().from(schema.tickets).where(eq(schema.tickets.id, ticketId));
+  const [a] = await db.select().from(schema.serviceAgents).where(eq(schema.serviceAgents.id, agentId));
+  if (!t || !a) throw new Error("Ticket or agent not found");
+  await db
+    .update(schema.tickets)
+    .set({ assignedAgentId: a.id, agentReason: [`Reassigned to ${a.name} by ${by}`, ...t.agentReason.filter((r) => !r.startsWith("Reassigned"))] })
+    .where(eq(schema.tickets.id, ticketId));
+  await logActivity(ctx, { customerId: t.customerId, team: "service", type: "assignment", title: `Ticket #${ticketId} reassigned to ${a.name}`, detail: `by ${by}`, automationKey: "V1" });
+}
+
+/** V4 — escalation matrix: 75% of SLA → agent · breach → team lead (L2) · 2× SLA → service manager (L3). */
+export async function checkEscalations(ctx: Ctx) {
+  const open = await db.select().from(schema.tickets).where(ne(schema.tickets.status, "resolved"));
+  if (ctx.mode === "legacy" || !(await isEnabled("V4"))) {
+    const breached = open.filter((t) => t.slaDueAt && t.slaDueAt < ctx.now).length;
+    if (breached && ctx.mode === "legacy" && (await once(`legacy-sla-${Math.floor(ctx.now.getTime() / (6 * 3600_000))}`))) {
+      await recordRun(ctx, {
+        key: "V4",
+        trigger: "SLA check",
+        conditions: [{ label: "Legacy — no SLA monitoring or escalation matrix", passed: true, value: `${breached} ticket(s) past due` }],
+        actions: ["Nobody is alerted — managers find out when the customer complains"],
+        outcome: "skipped",
+      });
+    }
+    return { escalated: 0 };
+  }
+  const changes = open
+    .map((t) => ({ t, target: escalationTarget(t, ctx.now) }))
+    .filter((x) => x.target.level > x.t.escalationLevel);
+  if (!changes.length) return { escalated: 0 };
+  const agents = await db.select().from(schema.serviceAgents);
+  const amap = new Map(agents.map((a) => [a.id, a]));
+  const lead = agents.find((a) => a.level === "lead");
+  const manager = agents.find((a) => a.level === "manager");
+  const custIds = Array.from(new Set(changes.map((x) => x.t.customerId)));
+  const cust = await db.select().from(schema.customers).where(inArray(schema.customers.id, custIds));
+  const cmap = new Map(cust.map((c) => [c.id, c]));
+  let escalated = 0;
+  for (const { t, target } of changes) {
+    const c = cmap.get(t.customerId);
+    const who = (c?.businessName ?? c?.name) || `customer #${t.customerId}`;
+    const agent = t.assignedAgentId ? amap.get(t.assignedAgentId) : undefined;
+    const pct = Math.round(target.fraction * 100);
+    const actions: string[] = [];
+    if (target.level >= 1 && t.escalationLevel < 1) {
+      await notify(ctx, { team: "service", title: `SLA 75% used: #${t.id}`, body: `${agent?.name ?? "Assigned agent"} — ${t.priority} for ${who} is due ${t.slaDueAt?.toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit", timeZone: "Asia/Kolkata" })}`, severity: "warning", link: `/service/tickets/${t.id}` });
+      actions.push(`L1: ${agent?.name ?? "assigned agent"} warned (75% of SLA)`);
+    }
+    if (target.level >= 2 && t.escalationLevel < 2) {
+      await notify(ctx, { team: "service", title: `SLA breached → team lead: #${t.id}`, body: `${lead?.name ?? "Team lead"} now owns the follow-up for ${who} (${t.priority}).`, severity: "critical", link: `/service/tickets/${t.id}` });
+      actions.push(`L2: escalated to team lead ${lead?.name ?? ""}`.trim(), "Ticket status → escalated");
+    }
+    if (target.level >= 3 && t.escalationLevel < 3) {
+      await requestApproval(ctx, {
+        key: "V4",
+        customerId: t.customerId,
+        team: "service",
+        kind: "sla_breach_review",
+        refId: t.id,
+        title: `SLA breach review: #${t.id} ${who} (${pct}% of SLA)`,
+        detail: `${t.subject}. ${t.priority}, SLA ${t.slaHours ?? "?"} h, still ${t.status.replace("_", " ")}. Assigned: ${agent?.name ?? "—"}.`,
+        recommendation: `${manager?.name ?? "Service manager"} calls the customer, takes ownership and records the recovery plan.`,
+      });
+      actions.push(`L3: service manager ${manager?.name ?? ""} review requested`.trim());
+    }
+    await db
+      .update(schema.tickets)
+      .set({ escalationLevel: target.level, status: target.level >= 2 ? "escalated" : t.status })
+      .where(eq(schema.tickets.id, t.id));
+    await logActivity(ctx, { customerId: t.customerId, team: "service", type: "escalation", title: `Ticket #${t.id}: ${ESCALATION_LABEL[target.level]}`, detail: pct > 200 ? `${Math.round((pct / 100) * (t.slaHours ?? 0))} h open against a ${t.slaHours ?? "?"} h SLA` : `${pct}% of a ${t.slaHours ?? "?"} h SLA used`, automationKey: "V4" });
+    await recordRun(ctx, {
+      key: "V4",
+      customerId: t.customerId,
+      trigger: `SLA check — ticket #${t.id}`,
+      conditions: [
+        { label: "Share of SLA used", passed: true, value: `${pct}%` },
+        { label: "≥ 75% → warn the agent (L1)", passed: target.level >= 1 },
+        { label: "≥ 100% → team lead (L2)", passed: target.level >= 2 },
+        { label: "≥ 200% → service manager (L3)", passed: target.level >= 3 },
+      ],
+      actions,
+      humanStep: target.level >= 3 ? "Service manager reviews the breach and calls the customer" : target.level >= 2 ? "Team lead takes over the follow-up" : "Agent acts before the deadline",
+      outcome: target.level >= 3 ? "pending_approval" : "executed",
+    });
+    escalated++;
+  }
+  return { escalated };
+}
+
 /* ── V2 chatbot ── */
 const INTENTS: { key: string; words: string[] }[] = [
   { key: "agent", words: ["agent", "human", "person", "call me", "talk to someone"] },
@@ -682,6 +813,7 @@ export async function chatTurn(ctx: Ctx, customerId: number, sessionId: string, 
       description: history.filter((h) => h.role === "customer").map((h) => h.body).join("\n"),
     });
     await add("bot", `I'm connecting you to a HomeSphere specialist now. I've shared our conversation so you don't need to repeat anything. (Ticket #${t.id}, priority ${t.priority})`);
+    await db.update(schema.tickets).set({ firstResponseAt: ctx.now }).where(eq(schema.tickets.id, t.id));
     await add("system", `Handed over to agent — ${why}`);
     await recordRun(ctx, {
       key: "V2",
@@ -696,6 +828,7 @@ export async function chatTurn(ctx: Ctx, customerId: number, sessionId: string, 
 
   if (ctx.mode === "legacy" || !(await isEnabled("V2"))) {
     await add("bot", "Thank you for your message. All our agents are busy. Your request has been added to the queue and someone will respond within 24–48 hours.");
+    await recordRun(ctx, { key: "V2", customerId, trigger: "Chat message", conditions: [{ label: "Legacy — no self-service; every chat waits for an agent", passed: true }, { label: "Intent", passed: true, value: intent }], actions: ["Queued for an agent (24–48 h)"], outcome: "skipped" });
     return;
   }
   if (intent === "security") return handover("Security-critical fault", "lock_malfunction");
@@ -743,4 +876,16 @@ export async function chatTurn(ctx: Ctx, customerId: number, sessionId: string, 
     actions: [intent === "add_device" ? "Answered and created a Sales lead (cross-team)" : "Resolved by self-service", ai ? "Reply by generative AI" : "Reply from knowledge template"],
     outcome: "executed",
   });
+}
+
+/** Agent Assist — the agent sends the (edited) suggested reply. */
+export async function sendAssistReply(ctx: Ctx, ticketId: number, body: string, channel: "email" | "whatsapp", by: string) {
+  const [t] = await db.select().from(schema.tickets).where(eq(schema.tickets.id, ticketId));
+  if (!t) throw new Error("Ticket not found");
+  await sendMessage(ctx, { customerId: t.customerId, channel, subject: channel === "email" ? `Re: ${t.subject}` : undefined, body, automationKey: "V2", sentBy: by });
+  await db
+    .update(schema.tickets)
+    .set({ firstResponseAt: t.firstResponseAt ?? ctx.now, status: t.status === "open" ? "in_progress" : t.status })
+    .where(eq(schema.tickets.id, ticketId));
+  await recordRun(ctx, { key: "V2", customerId: t.customerId, trigger: `Agent used the suggested reply on #${ticketId}`, conditions: [{ label: "Agent reviewed and edited the draft", passed: true }], actions: [`Reply sent by ${channel}`, t.firstResponseAt ? "Follow-up message" : "First response recorded"], humanStep: `Sent by ${by}`, outcome: "executed" });
 }

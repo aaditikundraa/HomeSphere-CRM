@@ -4,10 +4,10 @@ import { and, eq, inArray } from "drizzle-orm";
 import { db, schema } from "@/db";
 import { requireSession } from "@/lib/auth";
 import { getCtx, inr, DAY } from "@/lib/core";
-import { PRODUCT_LABELS, STAGES, STAGE_LABEL, type Stage } from "@/lib/engine/scoring";
+import { PRODUCT_LABELS, STAGES, STAGE_LABEL, amcAnnualFee, firstContactStatus, isSociety, societyDiscountPct, type Stage } from "@/lib/engine/scoring";
 import { AutomationTag, Card, Chip, PageHeader, ReadOnlyBanner, SegmentBadge, fmtDate } from "@/components/ui";
 import { Timeline } from "@/components/Timeline";
-import { discountAction, logCallAction, nbaAction, proposalAction, sendQuoteAction, stageAction } from "../../../../actions";
+import { addStakeholderAction, discountAction, logCallAction, nbaAction, proposalAction, sendQuoteAction, siteNotesAction, societyQuoteAction, stageAction, stakeholderContactedAction } from "../../../../actions";
 import { AlertTriangle, Lightbulb } from "lucide-react";
 
 export default async function DealPage({ params }: { params: Promise<{ id: string }> }) {
@@ -24,6 +24,9 @@ export default async function DealPage({ params }: { params: Promise<{ id: strin
   const [lead] = d.leadId ? await db.select().from(schema.leads).where(eq(schema.leads.id, d.leadId)) : [];
   const openTickets = await db.select().from(schema.tickets).where(and(eq(schema.tickets.customerId, c.id), inArray(schema.tickets.status, ["open", "in_progress", "escalated"])));
   const pendingDiscount = await db.select().from(schema.approvals).where(and(eq(schema.approvals.refId, d.id), eq(schema.approvals.kind, "discount"), eq(schema.approvals.status, "pending")));
+  const stakeholders = await db.select().from(schema.stakeholders).where(eq(schema.stakeholders.dealId, d.id));
+  const fc = firstContactStatus(d, ctx.now);
+  const society = isSociety(c.propertyType);
   const canAct = session.team === "sales" || session.team === "manager";
   const back = `/sales/deals/${d.id}`;
   const closed = d.stage === "won" || d.stage === "lost";
@@ -39,6 +42,19 @@ export default async function DealPage({ params }: { params: Promise<{ id: strin
         actions={<Link href={`/customers/${c.id}`} className="btn-secondary">Customer 360 →</Link>}
       />
       <ReadOnlyBanner team="sales" userTeam={session.team} />
+
+      {d.firstContactDueAt && (
+        <div className="mb-3 flex flex-wrap items-center gap-2 text-xs">
+          <AutomationTag k="S1" />
+          {fc === "contacted" ? (
+            <Chip tone="green">First contact {fmtDate(d.firstContactAt, true)} · {Math.max(0, Math.round(((d.firstContactAt?.getTime() ?? 0) - d.createdAt.getTime()) / 3600_000))} h after hand-off</Chip>
+          ) : (
+            <Chip tone={fc === "within_sla" ? "indigo" : "red"}>
+              {fc === "within_sla" ? "First contact due" : fc === "alert" ? "First contact overdue — rep alerted" : "SLA ×2 passed — reassigned"} · {fmtDate(d.firstContactDueAt, true)}
+            </Chip>
+          )}
+        </div>
+      )}
 
       {/* Stage stepper */}
       <div className="card mb-6 flex flex-wrap items-center gap-1 p-2">
@@ -104,6 +120,23 @@ export default async function DealPage({ params }: { params: Promise<{ id: strin
 
           <Card title="Proposal & quotation" subtitle={d.recommendedBundle ? `Recommended: ${d.recommendedBundle}` : undefined} actions={<AutomationTag k="S2" />}>
             <div className="space-y-4 px-5 py-4">
+              {d.bundleWhy.length > 0 && (
+                <div className="rounded-lg bg-[#ececf8] p-3 text-sm">
+                  <div className="mb-1 text-xs font-semibold uppercase tracking-wide text-brand-indigo">Why this bundle</div>
+                  <ul className="list-disc space-y-0.5 pl-5">{d.bundleWhy.map((w, i) => <li key={i}>{w}</li>)}</ul>
+                  {d.amcIncluded && <div className="mt-2 text-xs"><Chip tone="indigo">AMC</Chip> HomeSphere Business AMC · 4 h response · quarterly preventive visit · {inr(amcAnnualFee(d.value))}/year (12%)</div>}
+                </div>
+              )}
+              {society && canAct && !closed && (
+                <form action={societyQuoteAction} className="flex flex-wrap items-center gap-2 rounded-lg border border-line p-3 text-sm">
+                  <H name="dealId" value={d.id} /><H name="back" value={back} />
+                  <b className="mr-1">Society bulk quote</b>
+                  <input name="flats" type="number" min={1} max={5000} defaultValue={d.societyFlats ?? c.flats ?? 100} className="input w-24" /> flats ×
+                  ₹<input name="perFlat" type="number" min={1000} step={500} defaultValue={d.perFlatPrice ?? 18000} className="input w-28" />
+                  <button className="btn-secondary btn-sm">Calculate & save</button>
+                  <span className="w-full text-xs text-muted">Volume discount: 50+ flats 5% · 100+ 8% · 200+ 10% — no approval needed{d.societyFlats ? ` · current ${d.societyFlats} flats, ${societyDiscountPct(d.societyFlats)}%` : ""}</span>
+                </form>
+              )}
               {d.quoteSentAt && (
                 <div className="flex flex-wrap gap-2 text-xs">
                   <Chip tone="indigo">Quote sent {fmtDate(d.quoteSentAt)}</Chip>
@@ -156,6 +189,61 @@ export default async function DealPage({ params }: { params: Promise<{ id: strin
               <dt className="text-muted">Site visit</dt><dd>{fmtDate(d.siteVisitAt, true)}</dd>
               <dt className="text-muted">Decision makers</dt><dd>{d.decisionMakers.length ? d.decisionMakers.join(", ") : "—"}</dd>
             </dl>
+          </Card>
+
+          <Card title="Stakeholders" subtitle="Who decides, who influences — S5 asks you to call the decision maker" actions={<AutomationTag k="S5" />}>
+            <div className="px-5 py-4 text-sm">
+              {stakeholders.length ? (
+                <ul className="space-y-2">
+                  {stakeholders.map((x) => (
+                    <li key={x.id} className="flex items-center justify-between gap-2">
+                      <span>
+                        <b>{x.name}</b> <span className="text-muted">· {x.role}</span>{" "}
+                        <Chip tone={x.influence === "decision_maker" ? "indigo" : "slate"}>{x.influence.replace("_", " ")}</Chip>
+                      </span>
+                      {x.contacted ? (
+                        <Chip tone="green">contacted</Chip>
+                      ) : canAct && !closed ? (
+                        <form action={stakeholderContactedAction}>
+                          <H name="stakeholderId" value={x.id} /><H name="back" value={back} />
+                          <button className="btn-secondary btn-sm">Mark contacted</button>
+                        </form>
+                      ) : (
+                        <Chip tone="amber">not contacted</Chip>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <div className="text-muted">No stakeholders recorded yet.</div>
+              )}
+              {canAct && !closed && (
+                <form action={addStakeholderAction} className="mt-3 grid grid-cols-2 gap-2 border-t border-line pt-3">
+                  <H name="dealId" value={d.id} /><H name="back" value={back} />
+                  <input name="name" className="input col-span-2" placeholder="Name, e.g. Ritu Malhotra" required />
+                  <select name="role" className="input" defaultValue="owner">
+                    <option value="owner">Owner</option><option value="finance">Finance</option><option value="operations">Operations</option><option value="it">IT</option><option value="other">Other</option>
+                  </select>
+                  <select name="influence" className="input" defaultValue="decision_maker">
+                    <option value="decision_maker">Decision maker</option><option value="influencer">Influencer</option><option value="user">User</option>
+                  </select>
+                  <button className="btn-secondary btn-sm col-span-2">Add stakeholder</button>
+                </form>
+              )}
+            </div>
+          </Card>
+
+          <Card title="Site assessment" subtitle="Travels to the installer in the handover pack">
+            {canAct && !closed ? (
+              <form action={siteNotesAction} className="space-y-2 px-5 py-4">
+                <H name="dealId" value={d.id} /><H name="back" value={back} />
+                <textarea name="siteNotes" className="input min-h-20" defaultValue={d.siteNotes ?? ""} placeholder="Entry points, wiring, Wi-Fi coverage, mounting surfaces…" />
+                <input name="specialInstructions" className="input" defaultValue={d.specialInstructions ?? ""} placeholder="Special instructions, e.g. install after 6 pm; guard at gate" />
+                <button className="btn-secondary btn-sm">Save notes</button>
+              </form>
+            ) : (
+              <div className="px-5 py-4 text-sm">{d.siteNotes || "—"}{d.specialInstructions ? <div className="mt-1 text-muted">Special: {d.specialInstructions}</div> : null}</div>
+            )}
           </Card>
 
           <Card title="Service status" subtitle="What Service knows — visible to Sales">

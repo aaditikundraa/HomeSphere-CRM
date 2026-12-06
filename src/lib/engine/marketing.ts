@@ -83,6 +83,7 @@ export async function createEnquiry(ctx: Ctx, input: EnquiryInput) {
       budget: input.budget,
       partnerName: input.partnerName ?? null,
       isExistingCustomer: isExisting,
+      mode: ctx.mode,
       createdAt: ctx.now,
       lastActivityAt: ctx.now,
     })

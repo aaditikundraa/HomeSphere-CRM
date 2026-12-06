@@ -1,16 +1,22 @@
 import { db, schema } from "@/db";
-import { and, eq } from "drizzle-orm";
+import { and, desc, eq } from "drizzle-orm";
 import { Ctx, getCtx } from "./core";
 import {
+  answerSurvey,
   appointmentMissed,
+  completeAppointment,
   createEnquiry,
   createTicket,
   deviceOffline,
   fastForward,
+  fastForwardHours,
+  lifecycleDaily,
+  lowBattery,
   newBranch,
   resolveTicket,
   runCampaign,
   runDaily,
+  societyBulkQuote,
   socialMention,
   trackBehaviour,
 } from "./engine";
@@ -209,13 +215,13 @@ export const SCENARIOS: Scenario[] = [
   {
     id: "complaint-renewal",
     team: "cross",
-    title: "Sumidha complains while renewal is due & Sales is cross-selling",
+    title: "Brief §8 example: Sumidha's 4th complaint (₹2.5 L, 3 referrals, renewal in 10 days, active cross-sell)",
     brief: "§1 complaint + renewal · §1 unhappy high-value customer targeted",
     automations: ["V1", "V4", "V5", "M3", "S5"],
     run: async (ctx) => {
       const c = await customerByName("Sumidha Kapoor");
       await createTicket(ctx, { customerId: c.id, channel: "Email", category: "complaint", subject: "Doorbell and garden camera failing again — fed up", description: "This is unacceptable. The garden camera and doorbell keep failing and the technician visit last week fixed nothing. I'm fed up and considering posting a review." });
-      return { message: ctx.mode === "legacy" ? "Legacy: complaint queued; marketing and sales carry on as usual." : "Escalated to a senior manager. Service hold ON: renewal reminder held, campaigns suppressed and Isha's smart-lock deal paused.", link: `/customers/${c.id}` };
+      return { message: ctx.mode === "legacy" ? "Legacy: complaint queued as one more ticket — nobody sees it is her 4th; marketing and sales carry on as usual." : "Her 4th complaint in 4 months — escalated to a senior manager. Service hold ON: renewal reminder held, campaigns suppressed and Isha's smart-lock deal paused.", link: `/customers/${c.id}` };
     },
   },
   {
@@ -273,6 +279,84 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
+    id: "society-bulk",
+    team: "sales",
+    title: "Residential society: 120-flat bulk quote",
+    brief: "§3 — society events · bulk quote, enterprise routing, AMC",
+    automations: ["S1", "S2", "S4"],
+    run: async (ctx) => {
+      const c = await customerByName("Col. Anil Deshpande");
+      let [d] = await db.select().from(schema.deals).where(eq(schema.deals.customerId, c.id));
+      if (!d) {
+        const r = await createEnquiry(ctx, { name: c.name, businessName: c.businessName ?? undefined, email: c.email, phone: c.phone, city: c.city, segment: c.segment, propertyType: c.propertyType, homeOwner: true, source: "Exhibition / society event", enquiry: "business_quote", productInterest: "camera", budget: 2000000 });
+        [d] = await db.select().from(schema.deals).where(eq(schema.deals.customerId, r.customerId));
+      }
+      if (!d) return { message: "Legacy: the enquiry is waiting in a shared inbox — no opportunity yet.", link: `/customers/${c.id}` };
+      if (ctx.mode === "legacy") return { message: "Legacy: assigned by rotation; the rep prices 120 flats by hand in a spreadsheet.", link: `/sales/deals/${d.id}` };
+      const q = await societyBulkQuote(ctx, d.id, c.flats ?? 120, 18000, "Demo");
+      return { message: `Routed to an enterprise rep. Bulk quote ${c.flats ?? 120} flats × ₹18,000 → ${q.discountPct}% volume discount, no approval needed; AMC added.`, link: `/sales/deals/${d.id}` };
+    },
+  },
+  {
+    id: "pooja-onboarding",
+    team: "service",
+    title: "Pooja's installation is completed → onboarding journey (fast-forward 7 days)",
+    brief: "§5 — onboarding: day 3 app check, day 7 devices check, day 30 survey",
+    automations: ["V3", "V5"],
+    run: async (ctx) => {
+      const c = await customerByName("Pooja Nair");
+      const appts = await db.select().from(schema.appointments).where(and(eq(schema.appointments.customerId, c.id), eq(schema.appointments.type, "installation"))).orderBy(desc(schema.appointments.scheduledAt));
+      const a = appts.find((x) => x.status === "scheduled") ?? appts[0];
+      if (!a) return { message: "Pooja has no installation booked — reset demo data first.", link: `/customers/${c.id}` };
+      await completeAppointment(ctx, a.id, "Demo");
+      await fastForward(3);
+      await fastForward(4);
+      return { message: ctx.mode === "legacy" ? "Legacy: installation closed; a week later nobody has checked whether Pooja uses the system." : "Installed → day 3: app not set up, setup video sent → day 7: devices not in use, onboarding call queued for approval. Day 30 survey is scheduled.", link: `/customers/${c.id}` };
+    },
+  },
+  {
+    id: "vivek-winback",
+    team: "service",
+    title: "Vivek's Care expired 20 days ago — win-back blocked by the health gate",
+    brief: "§5 — win-back only for healthy customers",
+    automations: ["V5"],
+    run: async (ctx) => {
+      const c = await customerByName("Vivek Bansal");
+      await lifecycleDaily(ctx);
+      const run = (await db.select().from(schema.automationRuns).where(and(eq(schema.automationRuns.customerId, c.id), eq(schema.automationRuns.automationKey, "V5"))).orderBy(desc(schema.automationRuns.id))).find((r) => r.triggerEvent.includes("win-back"));
+      if (ctx.mode === "legacy") return { message: "Legacy: no win-back process — a generic 'renew and save 10%' email goes to everyone, unhappy or not.", link: `/customers/${c.id}` };
+      const [now] = await db.select().from(schema.customers).where(eq(schema.customers.id, c.id));
+      if (now.serviceHold) return { message: "Win-back NOT sent to Vivek — he is on a service hold (open complaint). Win-back never runs during a hold.", link: `/customers/${c.id}` };
+      const failed = run?.outcome === "suppressed" ? run.conditions.filter((x) => !x.passed).map((x) => x.label) : [];
+      return { message: failed.length ? `Win-back NOT sent to Vivek — health gate failed: ${failed.join(" · ")}. Fix the service experience first.` : "Win-back checked for Vivek — see the automation log for the decision.", link: `/customers/${c.id}` };
+    },
+  },
+  {
+    id: "low-battery",
+    team: "service",
+    title: "Smart-lock battery at 15% (Meera, Care customer)",
+    brief: "§5 — proactive care, not a fault ticket",
+    automations: ["V1", "V3"],
+    run: async (ctx) => {
+      const c = await customerByName("Meera Iyer");
+      const [d] = await db.select().from(schema.devices).where(and(eq(schema.devices.customerId, c.id), eq(schema.devices.type, "Smart lock")));
+      const a = await lowBattery(ctx, d.id);
+      return { message: a ? "Battery replacement visit booked under Care, and Meera told before the lock fails — no fault ticket." : "Legacy: nobody watches battery telemetry — the lock dies and Meera calls in.", link: `/customers/${c.id}` };
+    },
+  },
+  {
+    id: "survey-detractor",
+    team: "service",
+    title: "Customer answers the survey with CSAT 4 / NPS 3 (detractor)",
+    brief: "§5 — satisfaction loop",
+    automations: ["V4", "V5", "M4"],
+    run: async (ctx) => {
+      const c = await customerByName("Amit Shah");
+      const route = await answerSurvey(ctx, { customerId: c.id, csat: 4, nps: 3 }, "Demo");
+      return { message: ctx.mode === "legacy" ? "Legacy: the score lands in a spreadsheet — no callback." : `Routed as ${route}: callback task for the team lead, churn re-scored.`, link: `/customers/${c.id}` };
+    },
+  },
+  {
     id: "daily",
     team: "cross",
     title: "Run today's automations (churn, renewals, offers, follow-ups)",
@@ -281,6 +365,17 @@ export const SCENARIOS: Scenario[] = [
     run: async (ctx) => {
       const r = await runDaily(ctx);
       return { message: `Daily run complete: ${r.reminders} sales reminders, ${r.dormant} dormant leads re-engaged, ${r.atRisk} customers at high churn risk, ${r.offers} health-checked offers.`, link: "/automations/log" };
+    },
+  },
+  {
+    id: "ff-2h",
+    team: "cross",
+    title: "Fast-forward 2 hours",
+    brief: "SLA escalation matrix · speed-to-lead",
+    automations: ["V4", "S1"],
+    run: async () => {
+      const r = await fastForwardHours(2);
+      return { message: `Clock moved 2 hours ahead. ${r.escalated} ticket(s) moved up the escalation matrix.`, link: "/service" };
     },
   },
   {

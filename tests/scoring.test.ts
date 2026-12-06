@@ -7,6 +7,13 @@ import {
   nextBestAction,
   scoreLead,
   ticketPriority,
+  STAGES,
+  contactGuardDecision,
+  escalationTarget,
+  firstContactStatus,
+  recommendBundle,
+  surveyRoute,
+  winbackRoute,
 } from "@/lib/engine/scoring";
 
 const now = new Date("2026-12-03T06:00:00Z");
@@ -59,6 +66,20 @@ describe("S1 allocation", () => {
     expect(r.rep.id).toBe(2);
     expect(r.role).toBe("enterprise");
   });
+  it("sends the ₹3 L restaurant deal to the enterprise rep with restaurant experience", () => {
+    const withIndustries = [
+      ...reps.map((r) => ({ ...r, industries: r.id === 2 ? ["office", "warehouse"] : [] })),
+      { id: 4, name: "Enterprise restaurants", role: "enterprise" as const, city: "Bengaluru", expertise: ["business_security"], industries: ["restaurant", "retail"], conversionRate: 0.34, capacity: 40, maxDealValue: 600000, openLoad: 12 },
+    ];
+    const r = allocateRep({ segment: "D", value: 300000, city: "Bengaluru", interest: "business_security", propertyType: "Restaurant" }, withIndustries)!;
+    expect(r.rep.id).toBe(4);
+    expect(r.ranking[0].parts.join(" ")).toContain("Industry experience match: restaurant (+20)");
+    expect(r.ranking[0].score).toBeLessThanOrEqual(100);
+  });
+  it("routes residential societies to enterprise reps", () => {
+    const r = allocateRep({ segment: "B", value: 1800000, city: "Bengaluru", interest: "camera", propertyType: "Residential society" }, reps)!;
+    expect(r.role).toBe("enterprise");
+  });
 });
 
 describe("S5 next-best action", () => {
@@ -89,5 +110,74 @@ describe("V5 churn & growth", () => {
   it("blocks offers while a complaint is open", () => {
     const g = { segment: "B", products: ["camera"], careStatus: "active", warrantyEndDate: null, careRenewalDate: null, openTickets: 1, serviceHold: true, lastCsat: 4, lastOfferAt: null, churnLevel: "low" };
     expect(healthGate(g, now).passed).toBe(false);
+  });
+});
+
+describe("Upgrade — entitlement, stages, stakeholders, guard, surveys", () => {
+  it("an AMC restaurant with a camera outage gets ≤ 4 h SLA and +15 points", () => {
+    const base = { category: "camera_offline", segment: "D", lifetimeValue: 185000, deviceCount: 8, createdAt: now, complaints30: 0, sentiment: "neutral" as const };
+    const none = ticketPriority(base);
+    const amc = ticketPriority({ ...base, entitlement: "amc" });
+    const care = ticketPriority({ ...base, entitlement: "care" });
+    expect(amc.slaHours).toBeLessThanOrEqual(4);
+    expect(amc.score).toBeGreaterThanOrEqual(none.score + 15 - 1);
+    expect(amc.reasons.join(" ")).toMatch(/AMC/);
+    expect(care.reasons.join(" ")).toMatch(/Care: priority support \(\+10\)/);
+  });
+
+  it("has exactly 7 working stages including product recommendation", () => {
+    const working = STAGES.filter((s) => s !== "lost");
+    expect(working).toEqual(["contact", "needs", "recommendation", "site_visit", "proposal", "negotiation", "won"]);
+  });
+
+  it("recommends a bundle with reasons, and AMC for Segment D", () => {
+    const r = recommendBundle({ segment: "D", interest: "business_security", owned: [], propertyType: "Restaurant", value: 300000, flats: null });
+    expect(r.why.length).toBeGreaterThan(0);
+    expect(r.amc).toBe(true);
+    expect(r.amcFee).toBe(36000);
+  });
+
+  it("uses the stakeholder map for the decision-maker rule", () => {
+    const deal = { value: 250000, segment: "D", stage: "proposal" as const, stageEnteredAt: now, lastContactAt: now, quoteSentAt: now, quoteExpiresAt: new Date(now.getTime() + 10 * 86400000), decisionMakers: [] as string[], consultantId: 1, siteVisitAt: now, discountPct: 0, serviceHold: false };
+    expect(nextBestAction({ ...deal, stakeholders: 0, decisionMakerContacted: false }, now)?.code).toBe("decision_maker");
+    expect(nextBestAction({ ...deal, stakeholders: 2, decisionMakerContacted: true, decisionMakers: ["Ritu (owner)"] }, now)?.code).not.toBe("decision_maker");
+  });
+
+  it("first contact: alert at the deadline, reassign at twice the deadline", () => {
+    const createdAt = new Date(now.getTime() - 3 * 3600_000);
+    const firstContactDueAt = new Date(createdAt.getTime() + 2 * 3600_000);
+    expect(firstContactStatus({ createdAt, firstContactDueAt, firstContactAt: null }, now)).toBe("alert");
+    expect(firstContactStatus({ createdAt, firstContactDueAt, firstContactAt: null }, new Date(createdAt.getTime() + 4 * 3600_000))).toBe("reassign");
+    expect(firstContactStatus({ createdAt, firstContactDueAt, firstContactAt: now }, now)).toBe("contacted");
+  });
+
+  it("escalation matrix: 75% → agent, breach → L2, 2× → L3", () => {
+    const createdAt = new Date(now.getTime() - 10 * 3600_000);
+    const at = (f: number) => escalationTarget({ createdAt, slaDueAt: new Date(createdAt.getTime() + 4 * 3600_000), status: "open" }, new Date(createdAt.getTime() + f * 4 * 3600_000)).level;
+    expect(at(0.5)).toBe(0);
+    expect(at(0.8)).toBe(1);
+    expect(at(1.1)).toBe(2);
+    expect(at(2.1)).toBe(3);
+  });
+
+  it("global contact guard defers when another team contacted today", () => {
+    const g = contactGuardDecision({ recent: [{ team: "service", at: new Date(now.getTime() - 3600_000) }], serviceVisitToday: false }, now);
+    expect(g.defer).toBe(true);
+    expect(g.reason).toBe("Deferred: contacted by Service today");
+    expect(contactGuardDecision({ recent: [], serviceVisitToday: false }, now).defer).toBe(false);
+  });
+
+  it("routes detractors and promoters", () => {
+    expect(surveyRoute(5, null)).toBe("detractor");
+    expect(surveyRoute(8, 4)).toBe("detractor");
+    expect(surveyRoute(9, 9)).toBe("promoter");
+    expect(surveyRoute(7, 8)).toBe("passive");
+  });
+
+  it("win-back: never on hold; A/B offer, C/D approval", () => {
+    const exp = new Date(now.getTime() - 10 * 86400000);
+    expect(winbackRoute({ careStatus: "expired", careRenewalDate: exp, segment: "B", serviceHold: false }, now).route).toBe("offer");
+    expect(winbackRoute({ careStatus: "expired", careRenewalDate: exp, segment: "D", serviceHold: false }, now).route).toBe("approval");
+    expect(winbackRoute({ careStatus: "expired", careRenewalDate: exp, segment: "B", serviceHold: true }, now).eligible).toBe(false);
   });
 });

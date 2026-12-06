@@ -22,6 +22,13 @@ Team members can also **register** and pick their sub-group. Everyone can *see* 
 - **Approvals inbox** (human in the loop), **Automation studio** (slide-ready flow per automation), **Automation log** (audit trail)
 - **Demo control panel**: one-click scenarios for every case in the brief, fast-forward clock, reset
 - **Brief coverage**: every item in the brief mapped to an automation and a live demo
+- **Success metrics** (`/metrics`): brief §9 KPIs for all 15 automations, measured from the CRM's own records and split legacy vs One HomeSphere, plus "Projected impact at HomeSphere scale" (85,000 customers · 18,000 enquiries/month · 22,000 service interactions/month — every projection labelled as an estimate from demo data). **Compare before vs after** resets the data, runs one fixed workload in legacy mode, then the identical workload in One HomeSphere mode (≈ 5 s). Rep and agent capacity are simulated and are the same in both passes.
+
+### Sales & Service upgrade
+- **Sales**: 7 stages including *Product recommendation* with a "why this bundle" list. Allocation now scores industry experience (+20, still out of 100). First-contact SLA: Hot 2 h, Warm 24 h, existing customer 4 h; the rep is alerted at the deadline, and at 2× the deal is reassigned and the manager notified. Deals have a stakeholder map that drives the "call the decision maker" rule. Segment D and societies get a Business AMC (12% of deal value per year); a won deal sets the AMC entitlement for a year. Residential-society bulk quotes get a volume discount of up to 10% without approval. Site-assessment notes feed a handover pack that goes to the installer.
+- **Service**: Care / AMC entitlements add +10 / +15 priority points, and AMC caps the SLA at 4 h. 10 service agents are assigned by skill, then load, with a "why this agent" explanation and reassignment. Escalation matrix (75% of SLA → agent, breach → L2 lead, 2× SLA → L3 manager approval) runs hourly; use **+2 hours** on the Demo page. Agent Assist on every ticket gives a suggested reply (AI, or a template without an API key), the 3 most similar resolved tickets and a knowledge-base article.
+- **Lifecycle**: onboarding after installation (day 3 / 7 / 30). An automatic CSAT/NPS survey on resolve routes detractors to a callback and promoters to referral and review asks. Care win-back runs only for healthy customers. Preventive visits: Care yearly, AMC quarterly. A low-battery smart lock gets a visit or advice, not a fault ticket. Live churn signals on Customer 360. A global contact guard defers S3 / S5 / V5 messages when another team contacted the customer today.
+- New scenarios: `society-bulk`, `pooja-onboarding`, `vivek-winback`, `low-battery`, `survey-detractor`, `ff-2h`, and the renamed "Brief §8 example: Sumidha's 4th complaint".
 
 ## Deploy (free): Neon or Supabase + Vercel
 
@@ -56,7 +63,7 @@ npm install
 cp .env.example .env.local   # fill DATABASE_URL and AUTH_SECRET
 npm run db:setup             # migrate + seed
 npm run dev
-npm test                     # 59 tests: decision logic + every scenario in both modes
+npm test                     # 161 tests: decision logic, every scenario in both modes, coverage links, before/after comparison
 ```
 
 ## Tech

@@ -157,10 +157,28 @@ export type RepInfo = {
   capacity: number;
   maxDealValue: number;
   openLoad: number;
+  industries?: string[];
 };
 
-export function requiredRole(segment: string, value: number): "inside" | "field" | "enterprise" {
-  if (segment === "D" || value >= 200000) return "enterprise";
+export const INDUSTRIES = ["clinic", "restaurant", "retail", "office", "warehouse", "residential"] as const;
+
+/** Maps a customer's property type to the industry experience a rep needs. */
+export function industryFor(propertyType: string): string {
+  const p = propertyType.toLowerCase();
+  if (/clinic|hospital|dental|diagnostic|pharmacy/.test(p)) return "clinic";
+  if (/restaurant|caf|bakery|food/.test(p)) return "restaurant";
+  if (/retail|shop|store|boutique|outlet|mart/.test(p)) return "retail";
+  if (/warehouse|godown/.test(p)) return "warehouse";
+  if (/office|co-?working|coaching/.test(p)) return "office";
+  return "residential";
+}
+
+export function isSociety(propertyType: string | null | undefined) {
+  return /society|rwa|residents/i.test(propertyType ?? "");
+}
+
+export function requiredRole(segment: string, value: number, propertyType?: string): "inside" | "field" | "enterprise" {
+  if (segment === "D" || value >= 200000 || isSociety(propertyType)) return "enterprise";
   if (segment === "A") return "inside";
   return "field";
 }
@@ -176,11 +194,13 @@ export type AllocationResult = {
   ranking: { rep: RepInfo; score: number; parts: string[] }[];
 };
 
+/** S1 — weights add up to 100: expertise 25 · industry 20 · conversion 25 · workload 20 · deal size 10. */
 export function allocateRep(
-  input: { segment: string; value: number; city: string; interest: string },
+  input: { segment: string; value: number; city: string; interest: string; propertyType?: string },
   reps: RepInfo[],
 ): AllocationResult | null {
-  const role = requiredRole(input.segment, input.value);
+  const role = requiredRole(input.segment, input.value, input.propertyType);
+  const industry = industryFor(input.propertyType ?? (input.segment === "D" ? "office" : "apartment"));
   let pool = reps.filter((r) => r.role === role && r.city === input.city);
   if (!pool.length) pool = reps.filter((r) => r.role === role);
   if (!pool.length) pool = reps.filter((r) => r.role !== "consultant");
@@ -190,35 +210,41 @@ export function allocateRep(
     .map((r) => {
       const parts: string[] = [];
       const exp = r.expertise.includes(input.interest) || (input.segment === "D" && r.expertise.includes("business_security"));
-      const expPts = exp ? 35 : 0;
-      parts.push(exp ? "Expertise match (+35)" : "No specific expertise (+0)");
-      const convPts = Math.round((r.conversionRate / maxConv) * 30);
+      const expPts = exp ? 25 : 0;
+      parts.push(exp ? "Product expertise match (+25)" : "No specific product expertise (+0)");
+      const ind = (r.industries ?? []).includes(industry);
+      const indPts = ind ? 20 : 0;
+      parts.push(ind ? `Industry experience match: ${industry} (+20)` : `No ${industry} experience (+0)`);
+      const convPts = Math.round((r.conversionRate / maxConv) * 25);
       parts.push(`Conversion ${(r.conversionRate * 100).toFixed(0)}% (+${convPts})`);
       const free = Math.max(0, 1 - r.openLoad / r.capacity);
-      const loadPts = Math.round(free * 25);
+      const loadPts = Math.round(free * 20);
       parts.push(`Workload ${r.openLoad}/${r.capacity} (+${loadPts})`);
       const sizePts = r.maxDealValue >= input.value ? 10 : 0;
       parts.push(sizePts ? "Handles this deal size (+10)" : "Deal above usual range (+0)");
-      return { rep: r, score: expPts + convPts + loadPts + sizePts, parts };
+      return { rep: r, score: expPts + indPts + convPts + loadPts + sizePts, parts };
     })
     .sort((a, b) => b.score - a.score);
   return { rep: ranking[0].rep, role, ranking };
 }
 
 /* ── Pipeline ── */
-export const STAGES = ["contact", "needs", "site_visit", "proposal", "negotiation", "won", "lost"] as const;
+/** The brief's seven sales stages (§5), closing as won or lost. */
+export const STAGES = ["contact", "needs", "recommendation", "site_visit", "proposal", "negotiation", "won", "lost"] as const;
+export const OPEN_STAGES = ["contact", "needs", "recommendation", "site_visit", "proposal", "negotiation"] as const;
 export type Stage = (typeof STAGES)[number];
 export const STAGE_LABEL: Record<Stage, string> = {
   contact: "Initial contact",
   needs: "Need assessment",
+  recommendation: "Product recommendation",
   site_visit: "Site visit",
   proposal: "Proposal",
   negotiation: "Negotiation",
   won: "Won",
   lost: "Lost",
 };
-export const STAGE_BASE: Record<Stage, number> = { contact: 10, needs: 20, site_visit: 35, proposal: 50, negotiation: 70, won: 100, lost: 0 };
-export const STAGE_NORM_DAYS: Record<Stage, number> = { contact: 3, needs: 5, site_visit: 7, proposal: 7, negotiation: 10, won: 999, lost: 999 };
+export const STAGE_BASE: Record<Stage, number> = { contact: 10, needs: 20, recommendation: 28, site_visit: 35, proposal: 50, negotiation: 70, won: 100, lost: 0 };
+export const STAGE_NORM_DAYS: Record<Stage, number> = { contact: 3, needs: 5, recommendation: 4, site_visit: 7, proposal: 7, negotiation: 10, won: 999, lost: 999 };
 
 export type DealInput = {
   stage: Stage;
@@ -234,7 +260,15 @@ export type DealInput = {
   discountPct: number;
   serviceHold: boolean;
   pinned?: boolean;
+  /** Stakeholder map (Segment D / societies): is a decision maker mapped AND contacted? */
+  decisionMakerContacted?: boolean;
+  stakeholders?: number;
+  propertyType?: string;
 };
+
+export function needsDecisionMaker(d: Pick<DealInput, "segment" | "propertyType">) {
+  return d.segment === "D" || isSociety(d.propertyType);
+}
 
 export function winProbability(d: DealInput, now: Date) {
   if (d.stage === "won") return 100;
@@ -242,7 +276,8 @@ export function winProbability(d: DealInput, now: Date) {
   let p = STAGE_BASE[d.stage];
   if (d.lastContactAt && now.getTime() - d.lastContactAt.getTime() <= 3 * DAY) p += 10;
   if (isStalled(d, now)) p -= 15;
-  if (d.segment === "D" && d.decisionMakers.length >= 2) p += 5;
+  if (needsDecisionMaker(d) && (d.decisionMakers.length >= 2 || (d.stakeholders ?? 0) >= 2)) p += 5;
+  if (needsDecisionMaker(d) && d.decisionMakerContacted) p += 5;
   if (d.serviceHold) p -= 20;
   if (d.quoteExpiresAt && d.quoteExpiresAt.getTime() < now.getTime()) p -= 10;
   return Math.max(5, Math.min(95, p));
@@ -275,16 +310,23 @@ export function nextBestAction(d: DealInput, now: Date): NBA | null {
     if (left >= 0 && left <= 2 && (d.stage === "proposal" || d.stage === "negotiation"))
       return { code: "expiring", action: "Remind the customer about the expiring quotation", reason: `Quote expires in ${Math.max(0, Math.ceil(left))} day(s) with no decision yet.` };
   }
-  if (d.segment === "D" && d.decisionMakers.length < 2 && d.stage !== "contact")
-    return { code: "decision_maker", action: "Call the decision maker", reason: "Business deals usually involve several decision makers; fewer than two are mapped." };
+  if (needsDecisionMaker(d) && !d.decisionMakerContacted && d.stage !== "contact")
+    return {
+      code: "decision_maker",
+      action: "Call the decision maker",
+      reason: (d.stakeholders ?? 0) === 0 ? "Business and society deals involve several people; no decision maker is mapped on the stakeholder map yet." : "A decision maker is mapped on the stakeholder map but has not been contacted yet.",
+    };
   if (d.stage === "contact")
     return { code: "needs_call", action: "Complete the need-assessment call", reason: "First conversation not yet completed." };
-  if (d.stage === "needs" && (d.segment === "C" || d.segment === "D" || d.value >= 50000) && !d.siteVisitAt)
-    return { code: "site_visit", action: "Schedule a site visit", reason: "Premium / business / high-value homes need an on-site assessment before a proposal." };
-  if ((d.stage === "site_visit" || d.stage === "needs") && !d.consultantId && d.value >= 100000)
+  const visitNeeded = d.segment === "C" || d.segment === "D" || d.value >= 50000 || isSociety(d.propertyType);
+  if (d.stage === "needs")
+    return { code: "recommend", action: "Share the recommended bundle", reason: "Needs are captured — the next stage is a product recommendation matched to segment, products owned and needs." };
+  if (d.stage === "recommendation" && visitNeeded && !d.siteVisitAt)
+    return { code: "site_visit", action: "Schedule a site visit", reason: "Premium / business / high-value sites need an on-site assessment before a proposal." };
+  if ((d.stage === "site_visit" || d.stage === "recommendation") && !d.consultantId && d.value >= 100000)
     return { code: "consultant", action: "Involve a technical consultant", reason: "Deal above ₹1 lakh with a custom design — a consultant improves proposal accuracy." };
-  if ((d.stage === "site_visit" || d.stage === "proposal") && !d.quoteSentAt)
-    return { code: "send_proposal", action: "Send the proposal", reason: "Assessment complete but no proposal has been sent." };
+  if ((d.stage === "site_visit" || d.stage === "proposal" || (d.stage === "recommendation" && (!visitNeeded || d.siteVisitAt))) && !d.quoteSentAt)
+    return { code: "send_proposal", action: "Send the proposal", reason: d.stage === "recommendation" ? "Bundle agreed — no site visit needed for this home, so the proposal can go now." : "Assessment complete but no proposal has been sent." };
   if (d.stage === "negotiation" && d.discountPct > 0)
     return { code: "revised_proposal", action: "Send a revised proposal", reason: "Customer is negotiating on price — a revised scope or price keeps momentum." };
   if ((d.stage === "proposal" || d.stage === "negotiation") && d.quoteSentAt && now.getTime() - d.quoteSentAt.getTime() > 5 * DAY && (d.segment === "A" || d.segment === "B"))
@@ -322,7 +364,15 @@ export type TicketInput = {
   createdAt: Date; // in IST
   complaints30: number;
   sentiment: "positive" | "neutral" | "negative" | "very_negative";
+  entitlement?: "none" | "care" | "amc";
 };
+
+/** Contracted response time for a business maintenance contract (hours). */
+export const AMC_SLA_HOURS = 4;
+/** HomeSphere Business AMC price: 12% of the system value per year. */
+export function amcAnnualFee(dealValue: number) {
+  return Math.round(dealValue * 0.12);
+}
 
 export function istHour(d: Date) {
   return (d.getUTCHours() + 5 + (d.getUTCMinutes() + 30 >= 60 ? 1 : 0)) % 24;
@@ -350,6 +400,13 @@ export function ticketPriority(t: TicketInput) {
   } else if (t.segment === "B") {
     score += 5;
     reasons.push("Connected Home customer (+5)");
+  }
+  if (t.entitlement === "amc") {
+    score += 15;
+    reasons.push(`AMC: contracted ${AMC_SLA_HOURS} h SLA (+15)`);
+  } else if (t.entitlement === "care") {
+    score += 10;
+    reasons.push("Care: priority support (+10)");
   }
   if (t.lifetimeValue >= 100000) {
     score += 5;
@@ -385,7 +442,11 @@ export function ticketPriority(t: TicketInput) {
           : cat.selfService && priority === "P4"
             ? "Self-service / Tier 1"
             : "Technical support";
-  const slaHours = { P1: 1, P2: 4, P3: 24, P4: 48 }[priority];
+  let slaHours = { P1: 1, P2: 4, P3: 24, P4: 48 }[priority];
+  if (t.entitlement === "amc" && slaHours > AMC_SLA_HOURS) {
+    slaHours = AMC_SLA_HOURS;
+    reasons.push(`SLA capped at ${AMC_SLA_HOURS} h by the AMC contract`);
+  }
   return { priority, score, reasons, queue, slaHours };
 }
 
@@ -477,3 +538,183 @@ export function growthOpportunity(g: GrowthInput, now: Date): GrowthOffer | null
     };
   return null;
 }
+
+/* ── S2 — product recommendation (the brief's "recommendation" stage) ── */
+export type BundleRecommendation = { bundle: string; why: string[]; amc: boolean; amcFee: number | null };
+
+export function recommendBundle(input: { segment: string; interest: string; owned: string[]; propertyType: string; value: number; flats?: number | null }): BundleRecommendation {
+  const why: string[] = [];
+  const base = PRODUCT_LABELS[input.interest] ?? "Security Starter";
+  let bundle: string;
+  if (isSociety(input.propertyType)) {
+    bundle = `Society Secure — gate & lobby cameras, visitor video intercom, smart locks for common areas + a per-flat Security Starter kit${input.flats ? ` for ${input.flats} flats` : ""}`;
+    why.push("Residential society: common areas + a standard kit for every flat", "Bulk pricing with a volume discount (up to 10%)");
+  } else if (input.segment === "D") {
+    bundle = "HomeSphere Business Secure (cameras + access control + sensors)";
+    why.push(`Segment D (${industryFor(input.propertyType)}): operations must keep running, so access control and sensors are included`);
+  } else if (input.segment === "C") {
+    bundle = "HomeSphere Premium Whole-Home (cameras, smart locks, sensors, lighting, hub + Care)";
+    why.push("Segment C: premium home that expects a designed, integrated system");
+  } else if (input.owned.includes("camera") && !input.owned.includes("smart_lock")) {
+    bundle = "Smart Lock Add-on (works with your existing cameras)";
+    why.push("Already owns cameras but no smart lock — the lock works in the same app");
+  } else if (input.segment === "B") {
+    bundle = `Connected Home bundle — ${base} + hub + smart lighting`;
+    why.push("Segment B: app user with cross-sell potential, so a hub connects the devices");
+  } else {
+    bundle = `Security Starter — ${base} + video doorbell`;
+    why.push("Segment A: price-sensitive, so a compact starter kit");
+  }
+  if (input.owned.length && !isSociety(input.propertyType)) why.push(`Products already owned: ${input.owned.map((p) => PRODUCT_LABELS[p] ?? p).join(", ")} — nothing is duplicated`);
+  why.push(`Stated interest: ${base}`);
+  const amc = input.segment === "D" || isSociety(input.propertyType);
+  const amcFee = amc ? amcAnnualFee(input.value) : null;
+  if (amc) {
+    bundle += ` + HomeSphere Business AMC — ${AMC_SLA_HOURS} h response, quarterly preventive visit`;
+    why.push(`Business maintenance contract: ${AMC_SLA_HOURS} h response and quarterly preventive visits for ₹${amcFee!.toLocaleString("en-IN")}/year (12% of system value)`);
+  }
+  return { bundle, why, amc, amcFee };
+}
+
+/* ── Residential society bulk quote ── */
+export function societyDiscountPct(flats: number) {
+  return flats >= 200 ? 10 : flats >= 100 ? 8 : flats >= 50 ? 5 : 0;
+}
+
+export function societyQuote(flats: number, perFlat: number) {
+  const gross = flats * perFlat;
+  const discountPct = societyDiscountPct(flats);
+  return { gross, discountPct, net: Math.round(gross * (1 - discountPct / 100)), needsApproval: false };
+}
+
+/* ── S1 / M5 — first-contact SLA (speed to lead) ── */
+export function firstContactSlaHours(lead: { handoffPriority?: string | null; isExistingCustomer?: boolean }) {
+  if (lead.isExistingCustomer) return 4;
+  if (lead.handoffPriority?.startsWith("Hot")) return 2;
+  return 24;
+}
+
+export type FirstContactStatus = "contacted" | "within_sla" | "alert" | "reassign";
+
+/** At the deadline the rep is alerted; at twice the deadline the deal is reassigned. */
+export function firstContactStatus(d: { createdAt: Date; firstContactDueAt: Date | null; firstContactAt: Date | null }, now: Date): FirstContactStatus {
+  if (d.firstContactAt) return "contacted";
+  if (!d.firstContactDueAt) return "within_sla";
+  const sla = d.firstContactDueAt.getTime() - d.createdAt.getTime();
+  const elapsed = now.getTime() - d.createdAt.getTime();
+  if (elapsed >= 2 * sla) return "reassign";
+  if (elapsed >= sla) return "alert";
+  return "within_sla";
+}
+
+/* ── V1 — named-agent assignment ── */
+export const CATEGORY_SKILL: Record<string, string> = {
+  password: "app",
+  billing: "billing",
+  subscription: "billing",
+  installation_status: "installation",
+  installation_scheduling: "installation",
+  technician_visit: "installation",
+  wifi: "network",
+  camera_offline: "network",
+  all_cameras_offline: "network",
+  cloud_storage: "network",
+  lock_malfunction: "locks",
+  complaint: "complaints",
+  add_device: "app",
+};
+
+export type AgentInfo = { id: number; name: string; skills: string[]; city: string; capacity: number; level: string; openLoad: number };
+
+export function pickAgent(input: { category: string; city: string; segment: string }, agents: AgentInfo[]) {
+  const skill = CATEGORY_SKILL[input.category] ?? "network";
+  const pool = agents.filter((a) => a.level !== "manager");
+  if (!pool.length) return null;
+  const ranking = pool
+    .map((a) => {
+      const parts: string[] = [];
+      let score = 0;
+      if (a.skills.includes(skill)) {
+        score += 50;
+        parts.push(`Skill match: ${skill} (+50)`);
+      } else parts.push(`No ${skill} skill (+0)`);
+      if (input.segment === "D" && a.skills.includes("business")) {
+        score += 10;
+        parts.push("Business accounts specialist (+10)");
+      }
+      if (a.city === input.city) {
+        score += 10;
+        parts.push(`Same city: ${a.city} (+10)`);
+      }
+      const free = Math.max(0, 1 - a.openLoad / Math.max(1, a.capacity));
+      const loadPts = Math.round(free * 30);
+      score += loadPts;
+      parts.push(`Open load ${a.openLoad}/${a.capacity} (+${loadPts})`);
+      return { agent: a, score, parts };
+    })
+    .sort((x, y) => y.score - x.score || x.agent.openLoad - y.agent.openLoad);
+  return { agent: ranking[0].agent, skill, reasons: ranking[0].parts, ranking };
+}
+
+/* ── V4 — time-based escalation matrix ── */
+export const ESCALATION_LABEL = ["On track", "L1 · agent warned (75% of SLA)", "L2 · team lead (SLA breached)", "L3 · service manager (2× SLA)"] as const;
+
+export function escalationTarget(t: { createdAt: Date; slaDueAt: Date | null; status: string }, now: Date) {
+  if (!t.slaDueAt || t.status === "resolved") return { level: 0, fraction: 0 };
+  const sla = Math.max(1, t.slaDueAt.getTime() - t.createdAt.getTime());
+  const fraction = (now.getTime() - t.createdAt.getTime()) / sla;
+  const level = fraction >= 2 ? 3 : fraction >= 1 ? 2 : fraction >= 0.75 ? 1 : 0;
+  return { level, fraction };
+}
+
+/* ── Global contact guard (S3, S5, V5) ── */
+export type RecentContact = { at: Date; team: string };
+
+/** Defer an automated sales / marketing message if any team contacted the customer in 24 h, or a service visit is today. */
+export function contactGuardDecision(input: { recent: RecentContact[]; serviceVisitToday: boolean }, now: Date) {
+  if (input.serviceVisitToday) return { defer: true, reason: "Deferred: service visit scheduled today" };
+  const last = input.recent.filter((r) => now.getTime() - r.at.getTime() < DAY && r.at.getTime() <= now.getTime()).sort((a, b) => b.at.getTime() - a.at.getTime())[0];
+  if (last) {
+    const team = last.team.charAt(0).toUpperCase() + last.team.slice(1);
+    return { defer: true, reason: `Deferred: contacted by ${team} today` };
+  }
+  return { defer: false, reason: "No contact from any team in the last 24 h" };
+}
+
+export function teamOfAutomation(key: string | null | undefined, sentBy?: string | null) {
+  if (key?.startsWith("M")) return "marketing";
+  if (key?.startsWith("S")) return "sales";
+  if (key?.startsWith("V")) return "service";
+  const s = (sentBy ?? "").toLowerCase();
+  if (s.includes("service")) return "service";
+  if (s.includes("sales")) return "sales";
+  if (s.includes("marketing")) return "marketing";
+  return "service";
+}
+
+/* ── V5 — satisfaction loop ── */
+export type SurveyRoute = "detractor" | "promoter" | "passive";
+export function surveyRoute(csat: number | null, nps: number | null): SurveyRoute {
+  if ((csat != null && csat <= 6) || (nps != null && nps <= 6)) return "detractor";
+  if (csat != null && csat >= 9) return "promoter";
+  return "passive";
+}
+
+/* ── V5 — Care win-back ── */
+export function winbackRoute(c: { careStatus: string; careRenewalDate: Date | null; segment: string; serviceHold: boolean }, now: Date) {
+  if (c.careStatus !== "expired" || !c.careRenewalDate) return { eligible: false, route: null as null | "offer" | "approval", daysExpired: 0 };
+  const daysExpired = Math.floor((now.getTime() - c.careRenewalDate.getTime()) / DAY);
+  if (daysExpired < 7 || c.serviceHold) return { eligible: false, route: null, daysExpired };
+  return { eligible: true, route: (c.segment === "A" || c.segment === "B" ? "offer" : "approval") as "offer" | "approval", daysExpired };
+}
+
+/* ── V5 / V3 — preventive maintenance ── */
+export function preventiveDue(c: { entitlement: string; lastPreventiveVisitAt: Date | null; createdAt: Date }, now: Date) {
+  if (c.entitlement !== "care" && c.entitlement !== "amc") return false;
+  const last = c.lastPreventiveVisitAt ?? c.createdAt;
+  const days = (now.getTime() - last.getTime()) / DAY;
+  return c.entitlement === "amc" ? days > 91 : days > 335;
+}
+
+/* ── V3 — post-installation onboarding milestones ── */
+export const ONBOARDING_DAYS = { appCheck: 3, devicesCheck: 7, survey: 30 } as const;

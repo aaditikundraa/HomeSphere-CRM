@@ -56,7 +56,10 @@ export default async function AutomationDetail({ params }: { params: Promise<{ k
           </div>
         </Card>
         <Card title="🗂 Data required" accent={meta.color}>
-          <ul className="list-disc space-y-1 py-4 pl-9 pr-5 text-sm">{a.data.map((d) => <li key={d}>{d}</li>)}</ul>
+          <ul className="list-disc space-y-1 py-4 pl-9 pr-5 text-sm">{a.data.map((d) => {
+            const [label, source] = d.split(" · ");
+            return <li key={d}>{label}{source && <span className="text-muted"> · {source}</span>}</li>;
+          })}</ul>
         </Card>
         <Card title="📈 Success metrics" accent={meta.color}>
           <ul className="list-disc space-y-1 py-4 pl-9 pr-5 text-sm">{a.metrics.map((d) => <li key={d}>{d}</li>)}</ul>

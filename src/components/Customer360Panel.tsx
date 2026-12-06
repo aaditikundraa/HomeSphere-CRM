@@ -1,20 +1,24 @@
 import Link from "next/link";
-import { and, eq, gte, inArray } from "drizzle-orm";
+import { and, asc, eq, inArray } from "drizzle-orm";
 import { db, schema } from "@/db";
 import { DAY, inr } from "@/lib/core";
-import { PRODUCT_LABELS, STAGE_LABEL, type Stage } from "@/lib/engine/scoring";
+import { OPEN_STAGES, PRODUCT_LABELS, STAGE_LABEL, type Stage } from "@/lib/engine/scoring";
 import { Card, Chip, SegmentBadge, fmtDate } from "./ui";
 
 /** The "complete relationship" view the brief says agents are missing. */
-export async function Customer360Panel({ customerId, now }: { customerId: number; now: Date }) {
+const ORD = (n: number) => `${n}${n % 10 === 1 && n % 100 !== 11 ? "st" : n % 10 === 2 && n % 100 !== 12 ? "nd" : n % 10 === 3 && n % 100 !== 13 ? "rd" : "th"}`;
+
+export async function Customer360Panel({ customerId, now, ticketId }: { customerId: number; now: Date; ticketId?: number }) {
   const [c] = await db.select().from(schema.customers).where(eq(schema.customers.id, customerId));
   if (!c) return null;
   const since30 = new Date(now.getTime() - 30 * DAY);
-  const [complaints, deals, owner] = await Promise.all([
-    db.select().from(schema.tickets).where(and(eq(schema.tickets.customerId, c.id), eq(schema.tickets.isComplaint, true), gte(schema.tickets.createdAt, since30))),
-    db.select().from(schema.deals).where(and(eq(schema.deals.customerId, c.id), inArray(schema.deals.stage, ["contact", "needs", "site_visit", "proposal", "negotiation"]))),
+  const [allComplaints, deals, owner] = await Promise.all([
+    db.select().from(schema.tickets).where(and(eq(schema.tickets.customerId, c.id), eq(schema.tickets.isComplaint, true))).orderBy(asc(schema.tickets.createdAt), asc(schema.tickets.id)),
+    db.select().from(schema.deals).where(and(eq(schema.deals.customerId, c.id), inArray(schema.deals.stage, [...OPEN_STAGES]))),
     c.accountOwnerId ? db.select().from(schema.reps).where(eq(schema.reps.id, c.accountOwnerId)) : Promise.resolve([]),
   ]);
+  const complaints = allComplaints.filter((t) => t.createdAt >= since30);
+  const ordinal = ticketId ? allComplaints.findIndex((t) => t.id === ticketId) + 1 : 0;
   const renewalDays = c.careRenewalDate ? Math.ceil((c.careRenewalDate.getTime() - now.getTime()) / DAY) : null;
   const Row = ({ k, v, warn }: { k: string; v: React.ReactNode; warn?: boolean }) => (
     <div className="flex items-start justify-between gap-3 py-1.5 text-sm">
@@ -32,7 +36,13 @@ export async function Customer360Panel({ customerId, now }: { customerId: number
         </div>
         <Row k="Lifetime spend" v={inr(c.lifetimeValue)} />
         <Row k="Referrals made" v={c.referralsCount} />
-        <Row k="Complaints (30 days)" v={complaints.length} warn={complaints.length >= 2} />
+        <Row k="Complaints (lifetime · 30 days)" v={`${allComplaints.length} · ${complaints.length}`} warn={complaints.length >= 2 || allComplaints.length >= 3} />
+        {ordinal >= 2 && (
+          <div className="my-1 rounded-lg border border-red-200 bg-red-50 px-2.5 py-1.5 text-sm font-semibold text-red-800">
+            This is the customer&apos;s {ORD(ordinal)} complaint
+          </div>
+        )}
+        <Row k="Entitlement" v={c.entitlement === "amc" ? `Business AMC · 4 h SLA${c.entitlementEndsAt ? ` · until ${fmtDate(c.entitlementEndsAt)}` : ""}` : c.entitlement === "care" ? "HomeSphere Care · priority support" : "None"} />
         <Row k="HomeSphere Care" v={c.careStatus === "active" ? `Active · renews ${renewalDays != null && renewalDays >= 0 ? `in ${renewalDays} days` : fmtDate(c.careRenewalDate)}` : c.careStatus} warn={renewalDays != null && renewalDays >= 0 && renewalDays <= 15} />
         <Row k="Products" v={c.products.map((p) => PRODUCT_LABELS[p] ?? p).join(", ") || "—"} />
         <Row k="Last CSAT" v={c.lastCsat != null ? `${c.lastCsat}/10` : "—"} warn={c.lastCsat != null && c.lastCsat <= 6} />

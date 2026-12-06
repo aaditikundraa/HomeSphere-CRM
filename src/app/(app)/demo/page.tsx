@@ -5,8 +5,8 @@ import { emailConfigured } from "@/lib/email";
 import { aiEnabled } from "@/lib/ai";
 import { SCENARIOS } from "@/lib/scenarios";
 import { TEAM_META } from "@/lib/engine/catalog";
-import { AutomationTag, Card, Chip, PageHeader } from "@/components/ui";
-import { resetClockAction, resetDemoAction, scenarioAction, setModeAction } from "../../actions";
+import { AutomationTag, Card, Chip, PageHeader, fmtOffset } from "@/components/ui";
+import { compareAction, resetClockAction, resetDemoAction, scenarioAction, setModeAction } from "../../actions";
 
 const GROUPS: { id: "marketing" | "sales" | "service" | "cross"; title: string; color: string }[] = [
   { id: "marketing", title: "Marketing scenarios", color: TEAM_META.marketing.color },
@@ -14,6 +14,7 @@ const GROUPS: { id: "marketing" | "sales" | "service" | "cross"; title: string; 
   { id: "service", title: "Service scenarios", color: TEAM_META.service.color },
   { id: "cross", title: "Cross-team & time", color: "#35619A" },
 ];
+
 
 export default async function Demo() {
   await requireSession();
@@ -41,13 +42,14 @@ export default async function Demo() {
         </Card>
         <Card title="2 · Demo clock">
           <div className="space-y-3 p-4 text-sm">
-            <div>Today in the demo: <b>{ctx.now.toLocaleDateString("en-IN", { weekday: "long", day: "numeric", month: "long", timeZone: "Asia/Kolkata" })}</b> {ctx.offsetDays > 0 && <Chip tone="amber">+{ctx.offsetDays} days</Chip>}</div>
+            <div>Today in the demo: <b>{ctx.now.toLocaleDateString("en-IN", { weekday: "long", day: "numeric", month: "long", timeZone: "Asia/Kolkata" })}</b> {ctx.offsetDays > 0 && <Chip tone="amber">+{fmtOffset(ctx.offsetDays)}</Chip>}</div>
             <div className="flex gap-2">
+              <form action={scenarioAction}><input type="hidden" name="id" value="ff-2h" /><button className="btn-secondary btn-sm">+2 hours</button></form>
               <form action={scenarioAction}><input type="hidden" name="id" value="ff-3" /><button className="btn-secondary btn-sm">+3 days</button></form>
               <form action={scenarioAction}><input type="hidden" name="id" value="ff-7" /><button className="btn-secondary btn-sm">+7 days</button></form>
               <form action={resetClockAction}><input type="hidden" name="back" value="/demo" /><button className="btn-ghost btn-sm">Back to today</button></form>
             </div>
-            <p className="text-xs text-muted">Fast-forwarding runs the daily automations: quote follow-ups, stalled deals, dormant leads, churn scoring, renewals and offers.</p>
+            <p className="text-xs text-muted">+2 hours runs the hourly checks (SLA escalation matrix, first-contact SLA). The day buttons run the daily automations: follow-ups, stalled deals, dormant leads, onboarding, churn, renewals, win-back, preventive visits and offers.</p>
           </div>
         </Card>
         <Card title="3 · Integrations & reset">
@@ -61,6 +63,9 @@ export default async function Demo() {
               <button className="btn-danger btn-sm ml-auto">Reset demo data</button>
             </form>
             <p className="text-[11px] text-muted">Restores all demo customers, deals and tickets. Team accounts are kept.</p>
+            <form action={compareAction} className="border-t border-line pt-3">
+              <button className="btn-secondary btn-sm w-full">▶ Compare before vs after (resets data, ~5 s)</button>
+            </form>
           </div>
         </Card>
       </div>

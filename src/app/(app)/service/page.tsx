@@ -16,6 +16,8 @@ export default async function ServiceHub() {
   const ids = Array.from(new Set(open.map((t) => t.customerId)));
   const cust = ids.length ? await db.select().from(schema.customers).where(inArray(schema.customers.id, ids)) : [];
   const cmap = new Map(cust.map((c) => [c.id, c]));
+  const agentRows = await db.select().from(schema.serviceAgents);
+  const amap = new Map(agentRows.map((a) => [a.id, a]));
   const queue =
     ctx.mode === "legacy"
       ? open
@@ -54,7 +56,7 @@ export default async function ServiceHub() {
           <div className="overflow-x-auto">
             <table className="table">
               <thead>
-                <tr><th>#</th><th>Priority</th><th>Customer</th><th>Issue</th><th>Queue</th><th>Age / SLA</th><th>Status</th></tr>
+                <tr><th>#</th><th>Priority</th><th>Customer</th><th>Issue</th><th>Queue · agent</th><th>Age / SLA</th><th>Status</th></tr>
               </thead>
               <tbody>
                 {queue.slice(0, 40).map((t, i) => {
@@ -80,12 +82,15 @@ export default async function ServiceHub() {
                           {(t.sentiment === "negative" || t.sentiment === "very_negative") && <Chip tone="red">{t.sentiment.replace("_", " ")}</Chip>}
                         </div>
                       </td>
-                      <td className="text-xs">{t.queue}</td>
+                      <td className="text-xs">{t.queue}{t.assignedAgentId && <div className="font-semibold text-ink">{amap.get(t.assignedAgentId)?.name}</div>}</td>
                       <td className="text-xs">
                         {relTime(t.createdAt, ctx.now)}
                         <div className={breached ? "font-semibold text-red-600" : "text-muted"}>{t.slaDueAt ? (breached ? "SLA breached" : `due ${relTime(t.slaDueAt, ctx.now)}`) : ""}</div>
                       </td>
-                      <td><Chip tone={t.status === "escalated" ? "red" : t.status === "in_progress" ? "teal" : "slate"}>{t.status.replace("_", " ")}</Chip></td>
+                      <td>
+                        <Chip tone={t.status === "escalated" ? "red" : t.status === "in_progress" ? "teal" : "slate"}>{t.status.replace("_", " ")}</Chip>
+                        {t.escalationLevel > 0 && <div className="mt-1"><Chip tone={t.escalationLevel >= 3 ? "red" : t.escalationLevel === 2 ? "amber" : "slate"}>L{t.escalationLevel}</Chip></div>}
+                      </td>
                     </tr>
                   );
                 })}
