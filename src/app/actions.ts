@@ -15,6 +15,7 @@ import { CATALOG_BY_KEY } from "@/lib/engine/catalog";
 import { changeConsent, overrideScore } from "@/lib/engine/shared/audit";
 import { decideReview, undoMerge } from "@/lib/engine/shared/identity";
 import { setBillingPaused } from "@/lib/engine/shared/dataSources";
+import { fastForwardB, nextStep, resetScenario, runAll, type ScenarioKey } from "@/lib/partb/scenarios";
 import type { ContactChannel, Purpose } from "@/db/schema";
 import type { Stage } from "@/lib/engine/scoring";
 
@@ -24,7 +25,7 @@ function back(form: FormData, fallback = "/") {
 }
 
 function withParam(path: string, key: string, val: string) {
-  return `${path}?${key}=${encodeURIComponent(val.slice(0, 300))}`;
+  return `${path}${path.includes("?") ? "&" : "?"}${key}=${encodeURIComponent(val.slice(0, 300))}`;
 }
 
 async function act(path: string, fn: () => Promise<string | void>): Promise<never> {
@@ -621,6 +622,32 @@ export async function billingFeedAction(form: FormData) {
     const paused = form.get("paused") === "true";
     await setBillingPaused(paused);
     return paused ? "Billing feed paused — after 24 h without a batch, renewals pause and the admin is alerted." : "Billing feed resumed — it arrives with the next nightly batch.";
+  });
+}
+
+/* ───────── Part B: scenarios A & B ───────── */
+export async function partbScenarioAction(form: FormData) {
+  const sc: ScenarioKey = form.get("s") === "B" ? "B" : "A";
+  await act(`/part-b/scenarios?s=${sc}`, async () => {
+    await requireTeam("manager");
+    const op = String(form.get("op"));
+    if (op === "reset") {
+      await resetScenario(sc);
+      return `Scenario ${sc} reset — its records are back to the “before” state from the deck. Press Next step.`;
+    }
+    if (op === "all") {
+      await runAll(sc);
+      return `Scenario ${sc} replayed from the start.`;
+    }
+    return (await nextStep(sc)) ? `Scenario ${sc}: next step done.` : `Scenario ${sc} is complete.`;
+  });
+}
+
+export async function partbFastForwardAction(form: FormData) {
+  await act("/part-b/scenarios?s=B", async () => {
+    const s = await requireTeam("manager");
+    const ff = await fastForwardB(Number(form.get("csat")), s.name);
+    return `+14 days with post-fix CSAT ${ff.csat}/5 → health ${ff.health}. See the resume rules.`;
   });
 }
 

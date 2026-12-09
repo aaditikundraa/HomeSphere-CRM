@@ -43,35 +43,41 @@ export type PolicyFacts = {
 
 export type PolicyDecision = { allow: boolean; reason: string; rule: "consent" | "hold" | "owner" | "cap" | "duplicate" | "ok" };
 
-/** Pure decision — every branch is unit-tested. */
-export function decideContact(req: ContactRequest, f: PolicyFacts, now: Date): PolicyDecision {
+/** Every rule the request breaks, in policy order (empty = allowed). */
+export function evaluateAll(req: ContactRequest, f: PolicyFacts, now: Date): PolicyDecision[] {
+  const out: PolicyDecision[] = [];
   // 1 · consent per channel × purpose (missing consent = deny for promotional)
   const consent = f.consent(req.channel, req.purpose);
   if (req.purpose === "promotional" && consent !== true)
-    return { allow: false, rule: "consent", reason: consent === false ? `No consent: customer opted out of promotional ${req.channel}` : `No consent recorded for promotional ${req.channel}` };
-  if (req.purpose === "transactional" && consent === false) return { allow: false, rule: "consent", reason: `Customer withdrew consent for ${req.channel} updates` };
+    out.push({ allow: false, rule: "consent", reason: consent === false ? `No consent: customer opted out of promotional ${req.channel}` : `No consent recorded for promotional ${req.channel}` });
+  if (req.purpose === "transactional" && consent === false) out.push({ allow: false, rule: "consent", reason: `Customer withdrew consent for ${req.channel} updates` });
 
   // 2 · active service hold — only service messages go out
-  if (f.serviceHold && req.purpose !== "service") return { allow: false, rule: "hold", reason: `Service hold${f.holdReason ? ` (${f.holdReason})` : ""} — only service messages allowed` };
+  if (f.serviceHold && req.purpose !== "service") out.push({ allow: false, rule: "hold", reason: `Service hold${f.holdReason ? ` (${f.holdReason})` : ""} — only service messages allowed` });
 
   // 3 · single owner
   if (req.team === "marketing" && req.purpose === "promotional" && f.salesOwnsOpenOpportunity)
-    return { allow: false, rule: "owner", reason: "Single owner: Sales owns an open opportunity — Marketing nurture stopped" };
+    out.push({ allow: false, rule: "owner", reason: "Single owner: Sales owns an open opportunity — Marketing nurture stopped" });
   if (req.team === "sales" && f.ownerTeam === "sales" && f.ownerUser && req.sender && req.sender !== "Automation" && req.sender !== f.ownerUser)
-    return { allow: false, rule: "owner", reason: `Single owner: ${f.ownerUser} owns this customer — a second rep may not contact them` };
+    out.push({ allow: false, rule: "owner", reason: `Single owner: ${f.ownerUser} owns this customer — a second rep may not contact them` });
 
   // 4 · weekly cap of 2 promotional touches
   if (req.purpose === "promotional") {
     const week = f.recent.filter((m) => m.purpose === "promotional" && now.getTime() - m.at.getTime() < 7 * DAY).length;
-    if (week >= WEEKLY_PROMO_CAP) return { allow: false, rule: "cap", reason: `Weekly cap: already ${week} promotional touches in 7 days (max ${WEEKLY_PROMO_CAP})` };
+    if (week >= WEEKLY_PROMO_CAP) out.push({ allow: false, rule: "cap", reason: `Weekly cap: already ${week} promotional touches in 7 days (max ${WEEKLY_PROMO_CAP})` });
   }
 
   // 5 · 48-hour duplicate contact
   if (req.purpose !== "service" && req.dedupeKey) {
     const dup = f.recent.find((m) => m.dedupeKey === req.dedupeKey && now.getTime() - m.at.getTime() < DUPLICATE_WINDOW_H * 3600_000);
-    if (dup) return { allow: false, rule: "duplicate", reason: `Duplicate: the same message went out ${Math.round((now.getTime() - dup.at.getTime()) / 3600_000)} h ago (48-hour rule)` };
+    if (dup) out.push({ allow: false, rule: "duplicate", reason: `Duplicate: the same message went out ${Math.round((now.getTime() - dup.at.getTime()) / 3600_000)} h ago (48-hour rule)` });
   }
-  return { allow: true, rule: "ok", reason: "Allowed by contact policy" };
+  return out;
+}
+
+/** Pure decision — the first rule broken, in order: consent → hold → owner → cap → duplicate. Every branch is unit-tested. */
+export function decideContact(req: ContactRequest, f: PolicyFacts, now: Date): PolicyDecision {
+  return evaluateAll(req, f, now)[0] ?? { allow: true, rule: "ok", reason: "Allowed by contact policy" };
 }
 
 /** Purpose of an automated message, from the automation that sends it. */

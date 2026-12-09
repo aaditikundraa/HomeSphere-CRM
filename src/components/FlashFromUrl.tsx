@@ -15,13 +15,18 @@ export function FlashFromUrl() {
   useEffect(() => {
     if (flash || err) {
       setShown({ msg: (err ?? flash)!, err: Boolean(err) });
-      router.replace(path, { scroll: false });
+      // Drop only flash/err; keep the page's own query (e.g. ?s=B, ?stage=service).
+      const rest = new URLSearchParams(params.toString());
+      rest.delete("flash");
+      rest.delete("err");
+      const q = rest.toString();
+      router.replace(q ? `${path}?${q}` : path, { scroll: false });
       if (!err) {
         const t = setTimeout(() => setShown(null), 9000);
         return () => clearTimeout(t);
       }
     }
-  }, [flash, err, path, router]);
+  }, [flash, err, path, router, params]);
 
   if (!shown) return null;
   return (

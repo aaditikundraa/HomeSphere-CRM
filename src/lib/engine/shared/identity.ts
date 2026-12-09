@@ -60,7 +60,9 @@ export function resolveConflict(values: FieldValue[]): FieldValue | null {
 }
 
 export function maskMobile(m: string) {
-  return m.length > 8 ? `${m.slice(0, 5)} ${m.slice(5, 7)}xxx ${m.slice(-4)}` : m;
+  // +919800004412 → +91 98xxx 4412
+  if (/^\+91\d{10}$/.test(m)) return `+91 ${m.slice(3, 5)}xxx ${m.slice(-4)}`;
+  return m.length > 8 ? `${m.slice(0, m.length - 8)}xxxx ${m.slice(-4)}` : m;
 }
 
 /* ───────── Writing identifiers ───────── */
@@ -201,8 +203,9 @@ export async function mergeCustomers(ctx: Ctx, survivorId: number, absorbedId: n
   const verifiedMobile = resolveConflict(ids.filter((i) => i.kind === "mobile").map((i) => ({ value: i.value, systemOfRecord: false, verified: i.verified, updatedAt: i.createdAt, source: i.source })));
   const newestEmail = resolveConflict(ids.filter((i) => i.kind === "email").map((i) => ({ value: i.value, systemOfRecord: false, verified: i.verified, updatedAt: i.createdAt, source: i.source })));
   const name = resolveConflict([
-    { value: survivor.name, systemOfRecord: survivor.status === "customer", verified: false, updatedAt: survivor.createdAt, source: "CRM" },
-    { value: absorbed.name, systemOfRecord: absorbed.status === "customer", verified: false, updatedAt: absorbed.createdAt, source: "CRM" },
+    // The surviving CRM record is the system of record for the name unless only the absorbed one is a customer.
+    { value: survivor.name, systemOfRecord: survivor.status === "customer" || absorbed.status !== "customer", verified: false, updatedAt: survivor.createdAt, source: "CRM" },
+    { value: absorbed.name, systemOfRecord: absorbed.status === "customer" && survivor.status !== "customer", verified: false, updatedAt: absorbed.createdAt, source: "Web form" },
   ]);
   const update = {
     hsId: survivor.hsId ?? hsIdFor(survivor.id),
