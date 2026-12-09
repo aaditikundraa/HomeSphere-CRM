@@ -46,6 +46,13 @@ export default async function Customer360ByRolePage({ searchParams }: { searchPa
     db.select().from(schema.tickets).where(eq(schema.tickets.customerId, c.id)).orderBy(desc(schema.tickets.id)).limit(5),
     db.select().from(schema.devices).where(eq(schema.devices.customerId, c.id)),
   ]);
+  // Account relationships: who referred them, whom they referred, their account owner and any records merged into this one.
+  const [referrer, referred, owner, absorbed] = await Promise.all([
+    c.referredById ? db.select({ id: schema.customers.id, name: schema.customers.name }).from(schema.customers).where(eq(schema.customers.id, c.referredById)).then((r) => r[0]) : null,
+    db.select({ name: schema.customers.name }).from(schema.customers).where(eq(schema.customers.referredById, c.id)),
+    c.accountOwnerId ? db.select({ name: schema.reps.name }).from(schema.reps).where(eq(schema.reps.id, c.accountOwnerId)).then((r) => r[0]) : null,
+    db.select({ hsId: schema.customers.hsId, name: schema.customers.name }).from(schema.customers).where(eq(schema.customers.mergedIntoId, c.id)),
+  ]);
   const open = deals.filter((d) => !["won", "lost"].includes(d.stage));
   const lead = leads.find((l) => l.stage !== "merged") ?? leads[0];
   const latest = (...ds: (Date | null | undefined)[]) => ds.filter(Boolean).sort((a, b) => b!.getTime() - a!.getTime())[0] ?? null;
@@ -53,7 +60,11 @@ export default async function Customer360ByRolePage({ searchParams }: { searchPa
   // Each group's rows are built only when the role may see them, so masked data never reaches the page.
   const build: Record<string, () => { rows: Row[]; at: Date | null }> = {
     identity: () => ({
-      rows: [["HS-ID", c.hsId ?? "—"], ["Name · city", `${c.name} · ${c.city}`], ["Verified mobile", maskMobile(c.phone)], ["Emails", ids.filter((i) => i.kind === "email").map((i) => i.value).join(", ") || c.email], ["Linked web / app IDs", ids.filter((i) => ["cookie", "app_id", "session_token"].includes(i.kind)).map((i) => `${i.kind}: ${i.value}`).join(", ") || "—"]],
+      rows: [["HS-ID", c.hsId ?? "—"], ["Name · city", `${c.name} · ${c.city}`], ["Verified mobile", maskMobile(c.phone)], ["Emails", ids.filter((i) => i.kind === "email").map((i) => i.value).join(", ") || c.email], ["Linked web / app IDs", ids.filter((i) => ["cookie", "app_id", "session_token"].includes(i.kind)).map((i) => `${i.kind}: ${i.value}`).join(", ") || "—"],
+        ["Account type", c.businessName ? `Business — ${c.businessName} · ${c.locations} location${c.locations === 1 ? "" : "s"}` : `Household · ${c.propertyType}`],
+        ["Referred by · referrals", `${referrer?.name ?? "—"} · ${Math.max(c.referralsCount, referred.length)} made${referred.length ? ` (${referred.map((r) => r.name).join(", ")})` : ""}`],
+        ["Account owner", owner?.name ?? (c.ownerUser ? `${c.ownerUser} (${c.ownerTeam})` : "—")],
+        ["Merged records", absorbed.length ? absorbed.map((a) => `${a.hsId ?? "—"} (${a.name})`).join(", ") : "none"]],
       at: latest(...ids.map((i) => i.createdAt), c.createdAt),
     }),
     consent: () => ({

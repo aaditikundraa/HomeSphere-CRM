@@ -3,19 +3,20 @@ import { and, inArray, isNull } from "drizzle-orm";
 import { db, schema } from "@/db";
 import { DAY, getCtx } from "@/lib/core";
 import { AutomationTag, Card, Chip, PageHeader, SegmentBadge } from "@/components/ui";
+import { JourneyDiagram } from "@/components/JourneyDiagram";
 
 export const dynamic = "force-dynamic";
 
 const STAGES = [
-  { key: "acquisition", name: "Acquisition", team: "Marketing", color: "#5C2F8C", event: "Ad click, page view, guide download, exhibition form", decision: "Who is this? Link cookie / email to an HS-ID; check consent per channel", update: "HS-ID, identifiers, source, consent", codes: ["M1"] },
-  { key: "qualification", name: "Qualification", team: "Marketing", color: "#5C2F8C", event: "Repeat visits, downloads, consultation request", decision: "Fit + intent score; MQL? Hot or Warm and the SLA", update: "Score & reasons, stage, nurture track", codes: ["M1", "M2", "M4"] },
-  { key: "consultation", name: "Consultation", team: "Sales", color: "#31318C", event: "Hand-off accepted, call, site visit", decision: "Which rep (S1)? Consultant needed (S2)? Nurture stops — Sales owns", update: "Owner, hand-off & context pack, deal stage", codes: ["S1", "S2", "S3"] },
-  { key: "conversion", name: "Conversion", team: "Sales", color: "#31318C", event: "Proposal sent, negotiation, financing", decision: "Next-best action; discount within limits or approval", update: "Deal value, probability, close date, lost reason", codes: ["S4", "S5"] },
-  { key: "installation", name: "Installation", team: "Service", color: "#3F9A96", event: "Order won → installation booked", decision: "Handover pack to technician; onboarding day 3 / 7 / 30", update: "Products, devices, Care start, owner → Service", codes: ["V3"] },
-  { key: "usage", name: "Usage", team: "Service", color: "#3F9A96", event: "Device heartbeats, app sessions", decision: "Daily health score; stale after 7 days silent", update: "Health & reasons, last seen, usage change", codes: ["V5"] },
-  { key: "service", name: "Service", team: "Service", color: "#3F9A96", event: "Ticket on any channel, complaint, telemetry alert", decision: "P1–P4; 3rd complaint or P1 → service hold (priority: safety first)", update: "Ticket, hold flag & reason, CSAT", codes: ["V1", "V2", "V4"] },
-  { key: "renewal", name: "Renewal", team: "Service", color: "#a16207", event: "Care renewal due, warranty ending", decision: "Billing fresh? Hold active? Health gate before any reminder", update: "Care status & renewal date", codes: ["V5"] },
-  { key: "development", name: "Development", team: "Sales", color: "#31318C", event: "New need, promoter survey, new branch", decision: "Health gate → cross-sell or referral ask", update: "New opportunity, referral lead", codes: ["S5", "V5", "M3"] },
+  { key: "acquisition", e: "Ad, page view, guide download", d: "Who is this? consent?", u: "HS-ID, identifiers, consent", name: "Acquisition", team: "Marketing", color: "#5C2F8C", event: "Ad click, page view, guide download, exhibition form", decision: "Who is this? Link cookie / email to an HS-ID; check consent per channel", update: "HS-ID, identifiers, source, consent", codes: ["M1"] },
+  { key: "qualification", e: "Repeat visits, consult request", d: "Score → MQL? Hot or Warm SLA", u: "Score & reasons, stage", name: "Qualification", team: "Marketing", color: "#5C2F8C", event: "Repeat visits, downloads, consultation request", decision: "Fit + intent score; MQL? Hot or Warm and the SLA", update: "Score & reasons, stage, nurture track", codes: ["M1", "M2", "M4"] },
+  { key: "consultation", e: "Hand-off accepted, call, visit", d: "Which rep? consultant?", u: "Owner, context pack, deal", name: "Consultation", team: "Sales", color: "#31318C", event: "Hand-off accepted, call, site visit", decision: "Which rep (S1)? Consultant needed (S2)? Nurture stops — Sales owns", update: "Owner, hand-off & context pack, deal stage", codes: ["S1", "S2", "S3"] },
+  { key: "conversion", e: "Proposal, negotiation", d: "Next-best action, discount", u: "Deal value, stage, reason", name: "Conversion", team: "Sales", color: "#31318C", event: "Proposal sent, negotiation, financing", decision: "Next-best action; discount within limits or approval", update: "Deal value, probability, close date, lost reason", codes: ["S4", "S5"] },
+  { key: "installation", e: "Order won → install", d: "Handover, onboarding", u: "Devices, Care, owner", name: "Installation", team: "Service", color: "#3F9A96", event: "Order won → installation booked", decision: "Handover pack to technician; onboarding day 3 / 7 / 30", update: "Products, devices, Care start, owner → Service", codes: ["V3"] },
+  { key: "usage", e: "Device heartbeats, app use", d: "Daily health; stale > 7 days", u: "Health, last seen, usage", name: "Usage", team: "Service", color: "#3F9A96", event: "Device heartbeats, app sessions", decision: "Daily health score; stale after 7 days silent", update: "Health & reasons, last seen, usage change", codes: ["V5"] },
+  { key: "service", e: "Ticket, complaint, alert", d: "P1–P4? service hold?", u: "Ticket, hold flag, CSAT", name: "Service", team: "Service", color: "#3F9A96", event: "Ticket on any channel, complaint, telemetry alert", decision: "P1–P4; 3rd complaint or P1 → service hold (priority: safety first)", update: "Ticket, hold flag & reason, CSAT", codes: ["V1", "V2", "V4"] },
+  { key: "renewal", e: "Care renewal due", d: "Billing fresh? health gate", u: "Care status & date", name: "Renewal", team: "Service", color: "#a16207", event: "Care renewal due, warranty ending", decision: "Billing fresh? Hold active? Health gate before any reminder", update: "Care status & renewal date", codes: ["V5"] },
+  { key: "development", e: "New need, promoter", d: "Gate → cross-sell / referral", u: "Opportunity, referral lead", name: "Development", team: "Sales", color: "#31318C", event: "New need, promoter survey, new branch", decision: "Health gate → cross-sell or referral ask", update: "New opportunity, referral lead", codes: ["S5", "V5", "M3"] },
 ] as const;
 type StageKey = (typeof STAGES)[number]["key"];
 
@@ -73,7 +74,13 @@ export default async function JourneyPage({ searchParams }: { searchParams: Prom
   return (
     <div>
       <PageHeader title="Unified journey" subtitle="Nine stages, one record, one owner at a time. Click a stage to see who is in it now." />
-      <div className="grid gap-3 sm:grid-cols-3 xl:grid-cols-9">
+      <Card title="One diagram: the unified journey" subtitle="Events, owning teams, decisions and CRM updates at every stage, with the five loops — including the service → sales and service → marketing hand-offs" accent="#2f7f7b">
+        <div className="overflow-x-auto px-3 py-3" data-testid="journey-diagram">
+          <JourneyDiagram selected={sel} stages={STAGES.map((s) => ({ key: s.key, name: s.name, team: s.team, color: s.color, e: s.e, d: s.d, u: s.u, n: byStage.get(s.key)?.length ?? 0 }))} />
+        </div>
+      </Card>
+
+      <div className="mt-6 grid gap-3 sm:grid-cols-3 xl:grid-cols-9">
         {STAGES.map((s, i) => {
           const n = byStage.get(s.key)?.length ?? 0;
           const on = s.key === sel;
