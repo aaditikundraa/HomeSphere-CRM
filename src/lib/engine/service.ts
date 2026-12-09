@@ -229,15 +229,15 @@ async function evaluateRisk(ctx: Ctx, ticketId: number, complaints30: number) {
       .where(and(eq(schema.deals.customerId, c.id), inArray(schema.deals.stage, ["contact", "needs", "site_visit", "proposal", "negotiation"])));
     const renewalSoon = c.careStatus === "active" && c.careRenewalDate && c.careRenewalDate.getTime() - ctx.now.getTime() <= 30 * DAY;
     // Part B: paused opportunities are marked, and the priority resolver records why service wins.
-    if (openDeals.length) await db.update(schema.deals).set({ holdStatus: "on hold – service" }).where(inArray(schema.deals.id, openDeals.map((d) => d.id)));
+    if (ctx.partB && openDeals.length) await db.update(schema.deals).set({ holdStatus: "on hold – service" }).where(inArray(schema.deals.id, openDeals.map((d) => d.id)));
     resetPolicyCache();
     // Renewal due during a hold: cover is extended by 30 days so the customer is never without Care.
-    if (renewalSoon && c.careRenewalDate && (await once(`v4-care-extend-${c.id}-${c.careRenewalDate.getTime()}`))) {
+    if (ctx.partB && renewalSoon && c.careRenewalDate && (await once(`v4-care-extend-${c.id}-${c.careRenewalDate.getTime()}`))) {
       await db.update(schema.customers).set({ careRenewalDate: new Date(c.careRenewalDate.getTime() + 30 * DAY) }).where(eq(schema.customers.id, c.id));
       await logActivity(ctx, { customerId: c.id, team: "service", type: "care_extended", title: "Care cover auto-extended by 30 days during the service hold", detail: "Renewal reminders are held; the customer is never without cover.", automationKey: "V4" });
     }
     const security = ["security", "lock", "smart_lock", "camera"].some((k) => t.category.includes(k)) && t.priority === "P1";
-    await logPriority(ctx.now, c.id, [
+    if (ctx.partB) await logPriority(ctx.now, c.id, [
       { key: "V4", level: levelFor("V4", { securityCritical: security }), action: security ? "P1 security recovery + service hold" : "Service recovery + hold" },
       ...(openDeals.length ? [{ key: "S5", level: "sales" as const, action: `${openDeals.length} open opportunity(ies)` }] : []),
       { key: "M3", level: "marketing" as const, action: "Scheduled campaigns" },
@@ -489,7 +489,7 @@ export async function serviceDaily(ctx: Ctx) {
   let atRisk = 0;
   let offers = 0;
   const healthRows: { id: number; score: number; reasons: string[]; stale: boolean; changed: boolean }[] = [];
-  const billing = ctx.mode === "onesphere" ? await billingFresh(ctx.now) : { fresh: true, ageH: 0, at: null };
+  const billing = ctx.partB ? await billingFresh(ctx.now) : { fresh: true, ageH: 0, at: null };
   if (!billing.fresh && (await once(`billing-stale-${Math.floor(ctx.now.getTime() / DAY)}`))) {
     await notify(ctx, { team: "manager", title: "Billing data is stale — renewals paused", body: `The last billing batch is ${Number.isFinite(billing.ageH) ? `${Math.round(billing.ageH)} h` : "missing"} old (limit 24 h). Care renewal reminders are paused until it arrives.`, severity: "critical", link: "/part-b/data-flow" });
   }
@@ -534,7 +534,7 @@ export async function serviceDaily(ctx: Ctx) {
     // Shared health engine (Part B): 0–100 with reasons; telemetry silent > 7 days → stale.
     const h = healthScore(healthInputFrom(c, ct, devices.filter((d) => d.customerId === c.id), ctx.now), ctx.now);
     healthRows.push({ id: c.id, score: h.score, reasons: h.reasons, stale: h.stale, changed: h.score !== c.health || h.stale !== c.healthStale });
-    if (h.stale && (await once(`stale-checkin-${c.id}-${Math.floor(ctx.now.getTime() / (7 * DAY))}`))) {
+    if (ctx.partB && h.stale && (await once(`stale-checkin-${c.id}-${Math.floor(ctx.now.getTime() / (7 * DAY))}`))) {
       await logActivity(ctx, { customerId: c.id, team: "service", type: "task", title: "Check-in task: devices silent for more than 7 days", detail: "Health marked stale — no automated offers until telemetry is back. Call to check the system is still installed and online.", automationKey: "V5" });
       await notify(ctx, { team: "service", title: `Check-in: ${c.name}`, body: "Telemetry silent > 7 days — health is stale, offers paused.", severity: "warning", link: `/customers/${c.id}` });
     }
@@ -615,8 +615,8 @@ export async function serviceDaily(ctx: Ctx) {
       lastCsat: c.lastCsat,
       lastOfferAt: lastOfferMap.get(c.id) ?? null,
       churnLevel: ch.level,
-      health: h.score,
-      healthStale: h.stale,
+      health: ctx.partB ? h.score : null,
+      healthStale: ctx.partB && h.stale,
     };
     const offer = growthOpportunity(g, ctx.now);
     if (!offer) continue;

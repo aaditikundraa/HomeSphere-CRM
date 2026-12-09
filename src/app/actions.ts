@@ -82,10 +82,20 @@ export async function logoutAction() {
 /* ───────── Demo controls ───────── */
 export async function setModeAction(form: FormData) {
   await requireSession();
-  const mode = form.get("mode") === "legacy" ? "legacy" : "onesphere";
-  await act(back(form), async () => {
-    await setSetting("mode", mode);
-    return mode === "legacy" ? "Switched to LEGACY mode — HomeSphere before the project." : "Switched to ONE HOMESPHERE mode — automations active.";
+  const v = String(form.get("stage") ?? form.get("mode") ?? "");
+  const stage = v === "before" || v === "legacy" ? "before" : v === "part1" || v === "onesphere" ? "part1" : "part2";
+  // Each tab opens on its own landing page so the class sees the story in order.
+  const landing = { before: "/before", part1: "/part-1", part2: "/part-b" }[stage];
+  const from = String(form.get("back") ?? "/");
+  const stay = !["/", "/before", "/part-1"].includes(from) && !from.startsWith("/part-b");
+  await act(stay ? back(form) : landing, async () => {
+    await setSetting("mode", stage === "before" ? "legacy" : "onesphere");
+    await setSetting("part_b", stage === "part2" ? "on" : "off");
+    return stage === "before"
+      ? "BEFORE — HomeSphere as it was: the initial problem statement."
+      : stage === "part1"
+        ? "PART 1 — One HomeSphere: 15 automations, each team running its own."
+        : "PART 2 — Integrated: the same automations sharing identity, contact policy, ownership, health and priority.";
   });
 }
 

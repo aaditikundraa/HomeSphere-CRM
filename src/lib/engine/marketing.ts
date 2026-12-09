@@ -54,8 +54,8 @@ export async function createEnquiry(ctx: Ctx, input: EnquiryInput) {
     .select()
     .from(schema.customers)
     .where(and(or(eq(schema.customers.email, email), eq(schema.customers.phone, phone)), isNull(schema.customers.mergedIntoId)));
-  const existing = ctx.mode === "onesphere" ? matches.find((m) => m.phone === phone) : matches[0];
-  const emailOnly = ctx.mode === "onesphere" && !existing ? matches.find((m) => m.email === email) : undefined;
+  const existing = ctx.partB ? matches.find((m) => m.phone === phone) : matches[0];
+  const emailOnly = ctx.partB && !existing ? matches.find((m) => m.email === email) : undefined;
 
   let customerId: number;
   let isExisting = false;
@@ -81,7 +81,7 @@ export async function createEnquiry(ctx: Ctx, input: EnquiryInput) {
       .returning();
     customerId = c.id;
   }
-  if (ctx.mode === "onesphere") {
+  if (ctx.partB) {
     // Every person gets an HS-ID at first contact; every channel writes to it.
     await ensureHsId(customerId);
     await linkIdentifier(ctx, customerId, "mobile", phone, { source: input.source });
@@ -338,7 +338,7 @@ export async function handoffMql(ctx: Ctx, leadId: number) {
     automationKey: "M4",
   });
   await allocateLead(ctx, leadId);
-  if (ctx.mode === "onesphere") await recordHandoff(ctx, leadId, hot ? "Hot" : "Warm", pages);
+  if (ctx.partB) await recordHandoff(ctx, leadId, hot ? "Hot" : "Warm", pages);
 }
 
 /** Part B shared ownership engine: hand-off record with context pack, and exactly one owner (the assigned rep). */
@@ -387,7 +387,7 @@ export async function rejectLead(ctx: Ctx, leadId: number, reason: string, by: s
       .set({ stage: "lost", lostReason: `Rejected MQL: ${reason}`, stageEnteredAt: ctx.now, probability: 0 })
       .where(eq(schema.deals.id, d.id));
   }
-  if (ctx.mode === "onesphere") await setOwner(customer.id, "marketing", null); // back to Marketing nurture (L1)
+  if (ctx.partB) await setOwner(customer.id, "marketing", null); // back to Marketing nurture (L1)
   await logActivity(ctx, { customerId: customer.id, team: "sales", type: "mql_rejected", title: `MQL rejected by ${by}`, detail: reason, automationKey: "M5" });
   await notify(ctx, { team: "marketing", title: "Sales rejected an MQL", body: `${customer.name} (${lead.source}, score ${lead.score}): ${reason}`, severity: "info", link: "/marketing" });
   await recordRun(ctx, {
@@ -426,7 +426,7 @@ export async function runCampaign(
   const plan: { customer: typeof recipients[number]; decision: "send" | "personalise" | "suppress"; reason: string; body: string; blocked?: boolean }[] = [];
   const productLabel = PRODUCT_LABELS[input.product] ?? input.product;
   // Part B: one contact-policy load and one open-ticket count for every recipient.
-  const onesphere = ctx.mode === "onesphere" && (await isEnabled("M3"));
+  const onesphere = ctx.partB && (await isEnabled("M3"));
   const policy = createPolicyCache(ctx.now);
   if (onesphere) await policy.load(recipients.map((c) => c.id));
   const openTickets = new Map<number, number>();
@@ -453,8 +453,8 @@ export async function runCampaign(
       plan.push({ customer: c, decision: "suppress", reason: "High churn risk — routed to retention, not promotion", body: input.message });
     } else if ((freq.get(c.id) ?? 0) >= 2) {
       plan.push({ customer: c, decision: "suppress", reason: `Frequency cap: ${freq.get(c.id)} messages in 7 days`, body: input.message });
-    } else if ((c.products.includes(input.product) || (input.product === "camera" && c.segment === "C" && c.products.length >= 3)) && !passesHealthGate({ openTickets: openTickets.get(c.id) ?? 0, serviceHold: c.serviceHold, lastCsat: c.lastCsat, lastOfferAt: null, health: c.health, healthStale: c.healthStale }, ctx.now).passed) {
-      const g = passesHealthGate({ openTickets: openTickets.get(c.id) ?? 0, serviceHold: c.serviceHold, lastCsat: c.lastCsat, lastOfferAt: null, health: c.health, healthStale: c.healthStale }, ctx.now);
+    } else if ((c.products.includes(input.product) || (input.product === "camera" && c.segment === "C" && c.products.length >= 3)) && !passesHealthGate({ openTickets: openTickets.get(c.id) ?? 0, serviceHold: c.serviceHold, lastCsat: c.lastCsat, lastOfferAt: null, health: ctx.partB ? c.health : null, healthStale: ctx.partB && c.healthStale }, ctx.now).passed) {
+      const g = passesHealthGate({ openTickets: openTickets.get(c.id) ?? 0, serviceHold: c.serviceHold, lastCsat: c.lastCsat, lastOfferAt: null, health: ctx.partB ? c.health : null, healthStale: ctx.partB && c.healthStale }, ctx.now);
       plan.push({ customer: c, decision: "suppress", reason: `Health gate: ${g.checks.filter((x) => !x.passed).map((x) => x.label).join(" · ")}`, body: input.message });
     } else if (c.products.includes(input.product) || (input.product === "camera" && c.segment === "C" && c.products.length >= 3)) {
       const alt = !c.products.includes("smart_lock") ? "smart_lock" : !c.products.includes("hub") ? "hub" : "care";

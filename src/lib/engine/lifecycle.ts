@@ -304,7 +304,7 @@ export async function lifecycleDaily(ctx: Ctx) {
     const wb = winbackRoute(c, ctx.now);
     if (!wb.eligible || budget <= 0) continue;
     const open = tickets.filter((t) => t.customerId === c.id && t.status !== "resolved");
-    const gate = healthGate({ segment: c.segment, products: c.products, careStatus: c.careStatus, warrantyEndDate: c.warrantyEndDate, careRenewalDate: c.careRenewalDate, openTickets: open.length, serviceHold: c.serviceHold, lastCsat: c.lastCsat, lastOfferAt: lastOffer.get(c.id) ?? null, churnLevel: c.churnScore >= 50 ? "high" : c.churnScore >= 30 ? "medium" : "low", health: c.health, healthStale: c.healthStale }, ctx.now);
+    const gate = healthGate({ segment: c.segment, products: c.products, careStatus: c.careStatus, warrantyEndDate: c.warrantyEndDate, careRenewalDate: c.careRenewalDate, openTickets: open.length, serviceHold: c.serviceHold, lastCsat: c.lastCsat, lastOfferAt: lastOffer.get(c.id) ?? null, churnLevel: c.churnScore >= 50 ? "high" : c.churnScore >= 30 ? "medium" : "low", health: ctx.partB ? c.health : null, healthStale: ctx.partB && c.healthStale }, ctx.now);
     const period = Math.floor(ctx.now.getTime() / (14 * DAY));
     if (!gate.passed) {
       if (await once(`v5-winback-blocked-${c.id}-${period}`)) {

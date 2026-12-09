@@ -4,7 +4,7 @@ import { and, eq, inArray, sql } from "drizzle-orm";
 import { LogOut, CalendarClock } from "lucide-react";
 import { db, schema } from "@/db";
 import { requireSession } from "@/lib/auth";
-import { getCtx } from "@/lib/core";
+import { getCtx, stageOf } from "@/lib/core";
 import { Sidebar, MobileNav } from "@/components/Sidebar";
 import { NotificationBell } from "@/components/NotificationBell";
 import { FlashFromUrl } from "@/components/FlashFromUrl";
@@ -27,10 +27,10 @@ export default async function AppLayout({ children }: { children: React.ReactNod
 
   return (
     <div className="flex min-h-screen">
-      <Sidebar team={session.team} approvals={Number(n)} />
+      <Sidebar team={session.team} approvals={Number(n)} stage={stageOf(ctx)} />
       <div className="flex min-w-0 flex-1 flex-col">
         <header className="sticky top-0 z-40 flex items-center gap-3 border-b border-line bg-white/90 px-5 py-2.5 backdrop-blur">
-          <ModeSwitch mode={ctx.mode} action={setModeAction} />
+          <ModeSwitch stage={stageOf(ctx)} action={setModeAction} />
           <div className="hidden items-center gap-1.5 rounded-lg bg-canvas px-2.5 py-1.5 text-xs text-muted md:flex" title="Demo clock — fast-forward from the Demo control panel">
             <CalendarClock size={14} />
             {ctx.now.toLocaleDateString("en-IN", { weekday: "short", day: "numeric", month: "short", year: "numeric", timeZone: "Asia/Kolkata" })}
@@ -54,9 +54,19 @@ export default async function AppLayout({ children }: { children: React.ReactNod
           </div>
         </header>
         <MobileNav />
-        {ctx.mode === "legacy" && (
+        {stageOf(ctx) === "before" && (
           <div className="border-b border-amber-200 bg-amber-50 px-5 py-2 text-center text-xs font-medium text-amber-900">
-            LEGACY MODE — this is how HomeSphere worked <b>before</b> One HomeSphere: no scoring, round-robin allocation, first-come-first-served service, broad campaigns.
+            BEFORE — how HomeSphere worked before the project: no scoring, round-robin allocation, first-come-first-served service, broad campaigns. <a href="/before" className="underline">Read the problem statement</a>
+          </div>
+        )}
+        {stageOf(ctx) === "part1" && (
+          <div className="border-b border-[#dcd6ee] bg-[#f4f1fb] px-5 py-2 text-center text-xs font-medium text-brand-indigo">
+            PART 1 — One HomeSphere: 15 automations, each team runs its own rules. <a href="/part-1" className="underline">What Part 1 changed</a>
+          </div>
+        )}
+        {stageOf(ctx) === "part2" && (
+          <div className="border-b border-teal-200 bg-teal-50 px-5 py-2 text-center text-xs font-medium text-teal-900">
+            PART 2 — Integrated system: the same 15 automations now share one identity, one contact policy, one owner, one health score and one priority order. <a href="/part-b" className="underline">What Part 2 changed</a>
           </div>
         )}
         <main className="mx-auto w-full max-w-[1400px] flex-1 px-5 py-6 lg:px-8">

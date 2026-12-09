@@ -4,14 +4,36 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
   LayoutDashboard, Megaphone, Send, Briefcase, KanbanSquare, Headset, Bot, Truck, Users, Mail,
-  CheckCircle2, Workflow, ScrollText, FlaskConical, ClipboardCheck, BarChart3 } from "lucide-react";
+  CheckCircle2, Workflow, ScrollText, FlaskConical, ClipboardCheck, BarChart3,
+  FileWarning, Layers, Network, Route, IdCard, GitMerge, PlayCircle } from "lucide-react";
 
 type Item = { href: string; label: string; icon: React.ElementType; badge?: number };
 type Group = { title: string; team?: string; color?: string; items: Item[] };
 
-export function Sidebar({ team, approvals }: { team: string; approvals: number }) {
+export function Sidebar({ team, approvals, stage }: { team: string; approvals: number; stage: "before" | "part1" | "part2" }) {
   const path = usePathname();
   const groups: Group[] = [
+    {
+      title: "The story",
+      items: [
+        { href: "/before", label: "Before · problem statement", icon: FileWarning },
+        { href: "/part-1", label: "Part 1 · what we changed", icon: Layers },
+        { href: "/part-b", label: "Part 2 · integrated system", icon: Network },
+      ],
+    },
+    ...(stage === "part2"
+      ? [{
+          title: "Part 2 · Integrated",
+          color: "#2f7f7b",
+          items: [
+            { href: "/part-b/journey", label: "Unified journey", icon: Route },
+            { href: "/part-b/customer-360", label: "Customer 360 by role", icon: IdCard },
+            { href: "/part-b/data-flow", label: "Data flow", icon: Workflow },
+            { href: "/part-b/merge-review", label: "Merge review", icon: GitMerge },
+            { href: "/part-b/scenarios", label: "Scenarios A & B", icon: PlayCircle },
+          ],
+        }]
+      : []),
     { title: "", items: [{ href: "/", label: "Overview", icon: LayoutDashboard }] },
     { title: "Marketing", team: "marketing", color: "#5C2F8C", items: [{ href: "/marketing", label: "Marketing hub", icon: Megaphone }, { href: "/marketing/campaigns", label: "Campaigns", icon: Send }] },
     { title: "Sales", team: "sales", color: "#31318C", items: [{ href: "/sales", label: "Sales hub", icon: Briefcase }, { href: "/sales/pipeline", label: "Pipeline", icon: KanbanSquare }] },
@@ -63,7 +85,7 @@ export function Sidebar({ team, approvals }: { team: string; approvals: number }
 
 export function MobileNav() {
   const links = [
-    ["/", "Overview"], ["/marketing", "Marketing"], ["/sales", "Sales"], ["/service", "Service"], ["/customers", "Customers"],
+    ["/before", "Before"], ["/part-1", "Part 1"], ["/part-b", "Part 2"], ["/", "Overview"], ["/marketing", "Marketing"], ["/sales", "Sales"], ["/service", "Service"], ["/customers", "Customers"],
     ["/approvals", "Approvals"], ["/automations", "Automations"], ["/demo", "Demo"], ["/coverage", "Coverage"], ["/metrics", "Metrics"],
   ];
   return (

@@ -505,7 +505,7 @@ export async function decideNba(ctx: Ctx, dealId: number, accept: boolean, note:
   const code = nextBestAction(dealInput(d, c, sh), ctx.now)?.code;
   const actions: string[] = [];
   // Part B: a cross-sell to an existing customer must pass the shared health gate first.
-  if (accept && code && c.status === "customer" && ctx.mode === "onesphere") {
+  if (accept && code && c.status === "customer" && ctx.partB) {
     const open = await db.select({ id: schema.tickets.id }).from(schema.tickets).where(and(eq(schema.tickets.customerId, c.id), inArray(schema.tickets.status, ["open", "in_progress", "escalated"])));
     const gate = passesHealthGate({ openTickets: open.length, serviceHold: c.serviceHold, lastCsat: c.lastCsat, lastOfferAt: null, health: c.health, healthStale: c.healthStale }, ctx.now);
     if (!gate.passed) {

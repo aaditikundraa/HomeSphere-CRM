@@ -6,7 +6,14 @@ import { contactGuardDecision, teamOfAutomation, type RecentContact } from "./en
 import { createPolicyCache, decideContact, dedupeKeyOf, purposeFor, type PolicyCache, type PolicyTeam, type Purpose } from "./engine/shared/contactPolicy";
 
 export type Mode = "legacy" | "onesphere";
-export type Ctx = { now: Date; mode: Mode; offsetDays: number };
+/** The three tabs in the header: Before (legacy) → Part 1 (One HomeSphere, 15 automations) → Part 2 (integrated system). */
+export type Stage = "before" | "part1" | "part2";
+/** partB: the five shared engines are live (Part 2 only). */
+export type Ctx = { now: Date; mode: Mode; offsetDays: number; partB: boolean };
+
+export function stageOf(ctx: Pick<Ctx, "mode" | "partB">): Stage {
+  return ctx.mode === "legacy" ? "before" : ctx.partB ? "part2" : "part1";
+}
 
 export const DAY = 86_400_000;
 
@@ -14,11 +21,11 @@ export async function getCtx(): Promise<Ctx> {
   const rows = await db
     .select()
     .from(schema.settings)
-    .where(inArray(schema.settings.key, ["mode", "clock_offset_days"]));
+    .where(inArray(schema.settings.key, ["mode", "clock_offset_days", "part_b"]));
   const map = Object.fromEntries(rows.map((r) => [r.key, r.value]));
   const offsetDays = Number(map.clock_offset_days ?? 0) || 0;
   const mode: Mode = map.mode === "legacy" ? "legacy" : "onesphere";
-  return { now: new Date(Date.now() + offsetDays * DAY), mode, offsetDays };
+  return { now: new Date(Date.now() + offsetDays * DAY), mode, offsetDays, partB: mode === "onesphere" && map.part_b !== "off" };
 }
 
 export async function setSetting(key: string, value: string) {
@@ -247,7 +254,7 @@ export async function sendMessage(
   const purpose = m.purpose ?? purposeFor(m.automationKey, m.kind);
 
   // Shared contact policy (One HomeSphere mode): consent → hold → single owner → weekly cap → 48 h duplicate.
-  if (!m.suppressedReason && ctx.mode === "onesphere" && m.channel !== "in_app") {
+  if (!m.suppressedReason && ctx.partB && m.channel !== "in_app") {
     const decision = await checkPolicy(ctx, {
       customerId: m.customerId,
       team: teamOfAutomation(m.automationKey, m.sentBy) as PolicyTeam,
