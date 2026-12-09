@@ -1,3 +1,4 @@
+import { passesHealthGate } from "./shared/health";
 /* Pure decision logic for the automations — no database access, fully unit-tested. */
 
 export const CITIES = ["Delhi NCR", "Mumbai", "Bengaluru", "Pune", "Hyderabad", "Chennai"] as const;
@@ -413,7 +414,7 @@ export function ticketPriority(t: TicketInput) {
     reasons.push(`Lifetime value ₹${t.lifetimeValue.toLocaleString("en-IN")} (+5)`);
   }
   const h = istHour(t.createdAt);
-  if (cat.severity === "critical" && (h >= 21 || h < 7)) {
+  if (cat.severity === "critical" && (h >= 20 || h < 7)) {
     score += 15;
     reasons.push("After-hours security risk (+15)");
   }
@@ -473,7 +474,7 @@ export function churnScore(c: ChurnInput) {
   };
   add(c.appUsageChange <= -40, 15, `App usage down ${Math.abs(c.appUsageChange)}%`);
   add(c.techComplaints60 >= 2, 15, `${c.techComplaints60} technical complaints in 60 days`);
-  add(c.lastCsat != null && c.lastCsat <= 6, 15, `Low satisfaction (CSAT ${c.lastCsat}/10)`);
+  add(c.lastCsat != null && c.lastCsat <= 3, 15, `Low satisfaction (CSAT ${c.lastCsat}/5)`);
   add(c.careStatus === "expired", 15, "HomeSphere Care not renewed");
   add(c.deviceUsageChange <= -40, 10, `Device usage down ${Math.abs(c.deviceUsageChange)}%`);
   add(c.offerNonResponses >= 3, 10, `No response to ${c.offerNonResponses} personalised offers`);
@@ -494,19 +495,16 @@ export type GrowthInput = {
   lastCsat: number | null;
   lastOfferAt: Date | null;
   churnLevel: string;
+  /** Part B health score (0–100) and staleness, from the shared health engine. */
+  health?: number | null;
+  healthStale?: boolean;
 };
 
 export type GrowthOffer = { code: string; title: string; message: string; product: string };
 
+/** V5 / S5 / M3 all use the shared health gate (Part B engine 4). */
 export function healthGate(g: GrowthInput, now: Date) {
-  const checks = [
-    { label: "No open service ticket", passed: g.openTickets === 0 },
-    { label: "No service hold / complaint", passed: !g.serviceHold },
-    { label: "Recent CSAT ≥ 7 (or not yet surveyed)", passed: g.lastCsat == null || g.lastCsat >= 7 },
-    { label: "No offer in the last 14 days", passed: !g.lastOfferAt || now.getTime() - g.lastOfferAt.getTime() >= 14 * DAY },
-    { label: "Churn risk not high", passed: g.churnLevel !== "high" },
-  ];
-  return { passed: checks.every((c) => c.passed), checks };
+  return passesHealthGate({ openTickets: g.openTickets, serviceHold: g.serviceHold, lastCsat: g.lastCsat, lastOfferAt: g.lastOfferAt, health: g.health ?? null, healthStale: g.healthStale }, now);
 }
 
 export function growthOpportunity(g: GrowthInput, now: Date): GrowthOffer | null {
@@ -695,8 +693,9 @@ export function teamOfAutomation(key: string | null | undefined, sentBy?: string
 /* ── V5 — satisfaction loop ── */
 export type SurveyRoute = "detractor" | "promoter" | "passive";
 export function surveyRoute(csat: number | null, nps: number | null): SurveyRoute {
-  if ((csat != null && csat <= 6) || (nps != null && nps <= 6)) return "detractor";
-  if (csat != null && csat >= 9) return "promoter";
+  // CSAT is 1–5 (Part B standard); NPS stays 0–10.
+  if ((csat != null && csat <= 2) || (nps != null && nps <= 6)) return "detractor";
+  if (csat != null && csat >= 4) return "promoter";
   return "passive";
 }
 

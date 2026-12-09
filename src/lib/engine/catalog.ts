@@ -424,7 +424,7 @@ export const CATALOG: AutomationDef[] = [
     trigger: ["Daily scoring run", "Usage, CSAT, device or renewal change"],
     conditions: [
       "8 churn signals: app usage ↓, repeated technical complaints, low CSAT, Care not renewed, device usage ↓, no response to offers, negative sentiment, devices removed",
-      "Health gate: no open ticket, no service hold, CSAT ≥ 7, no offer in the last 14 days",
+      "Shared health gate: no open ticket, no service hold, CSAT ≥ 4/5, no offer in 14 days, health ≥ 60",
       "Opportunity: camera-only → smart lock · 3+ products without hub → hub · warranty ending → HomeSphere Care · SMB new branch → Sales",
       "Renewal due with an open complaint?",
     ],

@@ -1,5 +1,9 @@
 import { db, schema } from "@/db";
-import { and, eq, gte, inArray, or, desc } from "drizzle-orm";
+import { createHandoff, handoffSlaHours, setOwner } from "./shared/ownership";
+import { createPolicyCache, decideContact, dedupeKeyOf } from "./shared/contactPolicy";
+import { passesHealthGate } from "./shared/health";
+import { ensureHsId, linkIdentifier, normalizeMobile, resolveIdentity } from "./shared/identity";
+import { and, eq, gte, inArray, isNull, or, desc } from "drizzle-orm";
 import {
   Ctx,
   DAY,
@@ -11,6 +15,7 @@ import {
   sendMessage,
   once,
   flushBatch,
+  resetPolicyCache,
 } from "../core";
 import {
   ENQUIRY_TYPES,
@@ -43,11 +48,14 @@ export type EnquiryInput = {
 /** Intake for every enquiry source — includes identity resolution (no duplicate customers). */
 export async function createEnquiry(ctx: Ctx, input: EnquiryInput) {
   const email = input.email.trim().toLowerCase();
-  const phone = input.phone.replace(/\s+/g, "");
-  const [existing] = await db
+  const phone = normalizeMobile(input.phone) ?? input.phone.replace(/\s+/g, "");
+  // Part B identity rule: the mobile is the person key; an email-only match goes to the merge-review queue.
+  const matches = await db
     .select()
     .from(schema.customers)
-    .where(or(eq(schema.customers.email, email), eq(schema.customers.phone, phone)));
+    .where(and(or(eq(schema.customers.email, email), eq(schema.customers.phone, phone)), isNull(schema.customers.mergedIntoId)));
+  const existing = ctx.mode === "onesphere" ? matches.find((m) => m.phone === phone) : matches[0];
+  const emailOnly = ctx.mode === "onesphere" && !existing ? matches.find((m) => m.email === email) : undefined;
 
   let customerId: number;
   let isExisting = false;
@@ -72,6 +80,13 @@ export async function createEnquiry(ctx: Ctx, input: EnquiryInput) {
       })
       .returning();
     customerId = c.id;
+  }
+  if (ctx.mode === "onesphere") {
+    // Every person gets an HS-ID at first contact; every channel writes to it.
+    await ensureHsId(customerId);
+    await linkIdentifier(ctx, customerId, "mobile", phone, { source: input.source });
+    await linkIdentifier(ctx, customerId, "email", email, { source: input.source });
+    if (emailOnly) await resolveIdentity(ctx, customerId);
   }
 
   const [lead] = await db
@@ -323,6 +338,38 @@ export async function handoffMql(ctx: Ctx, leadId: number) {
     automationKey: "M4",
   });
   await allocateLead(ctx, leadId);
+  if (ctx.mode === "onesphere") await recordHandoff(ctx, leadId, hot ? "Hot" : "Warm", pages);
+}
+
+/** Part B shared ownership engine: hand-off record with context pack, and exactly one owner (the assigned rep). */
+async function recordHandoff(ctx: Ctx, leadId: number, tier: "Hot" | "Warm", pages: string[]) {
+  const [lead] = await db.select().from(schema.leads).where(eq(schema.leads.id, leadId));
+  if (!lead?.assignedRepId) return;
+  const [rep] = await db.select().from(schema.reps).where(eq(schema.reps.id, lead.assignedRepId));
+  const [deal] = await db.select({ id: schema.deals.id }).from(schema.deals).where(eq(schema.deals.leadId, leadId));
+  const consent = await db.select().from(schema.consents).where(eq(schema.consents.customerId, lead.customerId));
+  const slaHours = handoffSlaHours(tier, lead.isExistingCustomer);
+  await createHandoff({
+    now: ctx.now,
+    customerId: lead.customerId,
+    leadId,
+    dealId: deal?.id ?? null,
+    tier,
+    slaHours,
+    repId: rep?.id ?? null,
+    pack: {
+      history: [`${lead.source}: ${ENQUIRY_TYPES[lead.enquiry]?.label ?? lead.enquiry}`],
+      pagesViewed: pages,
+      downloads: [],
+      budget: lead.budget,
+      timeline: null,
+      scoreReasons: [`Fit ${lead.fitScore} + intent ${lead.intentScore} = ${lead.score}`],
+      consent: consent.length ? consent.filter((x) => x.granted).map((x) => `${x.channel} · ${x.purpose}`) : ["CRM marketing-consent flag"],
+      preferredChannel: "whatsapp",
+    },
+  });
+  await setOwner(lead.customerId, "sales", rep?.name ?? null);
+  resetPolicyCache();
 }
 
 /** M5 feedback loop — Sales rejects an MQL with a reason. */
@@ -340,6 +387,7 @@ export async function rejectLead(ctx: Ctx, leadId: number, reason: string, by: s
       .set({ stage: "lost", lostReason: `Rejected MQL: ${reason}`, stageEnteredAt: ctx.now, probability: 0 })
       .where(eq(schema.deals.id, d.id));
   }
+  if (ctx.mode === "onesphere") await setOwner(customer.id, "marketing", null); // back to Marketing nurture (L1)
   await logActivity(ctx, { customerId: customer.id, team: "sales", type: "mql_rejected", title: `MQL rejected by ${by}`, detail: reason, automationKey: "M5" });
   await notify(ctx, { team: "marketing", title: "Sales rejected an MQL", body: `${customer.name} (${lead.source}, score ${lead.score}): ${reason}`, severity: "info", link: "/marketing" });
   await recordRun(ctx, {
@@ -375,15 +423,29 @@ export async function runCampaign(
   const freq = new Map<number, number>();
   for (const r of recentMarketing) freq.set(r.customerId, (freq.get(r.customerId) ?? 0) + 1);
 
-  const plan: { customer: typeof recipients[number]; decision: "send" | "personalise" | "suppress"; reason: string; body: string }[] = [];
+  const plan: { customer: typeof recipients[number]; decision: "send" | "personalise" | "suppress"; reason: string; body: string; blocked?: boolean }[] = [];
   const productLabel = PRODUCT_LABELS[input.product] ?? input.product;
+  // Part B: one contact-policy load and one open-ticket count for every recipient.
+  const onesphere = ctx.mode === "onesphere" && (await isEnabled("M3"));
+  const policy = createPolicyCache(ctx.now);
+  if (onesphere) await policy.load(recipients.map((c) => c.id));
+  const openTickets = new Map<number, number>();
+  if (onesphere && recipients.length) {
+    const ot = await db.select({ customerId: schema.tickets.customerId }).from(schema.tickets).where(and(inArray(schema.tickets.customerId, recipients.map((c) => c.id)), inArray(schema.tickets.status, ["open", "in_progress", "escalated"])));
+    for (const t of ot) openTickets.set(t.customerId, (openTickets.get(t.customerId) ?? 0) + 1);
+  }
+  const policyChannel = input.channel === "email" ? "email" : "whatsapp";
   for (const c of recipients) {
     const first = c.name.split(" ")[0];
     if (ctx.mode === "legacy" || !(await isEnabled("M3"))) {
       plan.push({ customer: c, decision: "send", reason: "Broad list", body: input.message });
       continue;
     }
-    if (!c.consentMarketing) {
+    const f = policy.facts.get(c.id);
+    const verdict = f ? decideContact({ customerId: c.id, team: "marketing", channel: policyChannel, purpose: "promotional", dedupeKey: dedupeKeyOf({ subject: input.name, body: input.message, automationKey: "M3" }) }, f, ctx.now) : null;
+    if (verdict && !verdict.allow) {
+      plan.push({ customer: c, decision: "suppress", reason: `Contact policy: ${verdict.reason}`, body: input.message, blocked: true });
+    } else if (!c.consentMarketing) {
       plan.push({ customer: c, decision: "suppress", reason: "No marketing consent", body: input.message });
     } else if (c.serviceHold) {
       plan.push({ customer: c, decision: "suppress", reason: `Service hold: ${c.serviceHoldReason ?? "open complaint"}`, body: input.message });
@@ -391,6 +453,9 @@ export async function runCampaign(
       plan.push({ customer: c, decision: "suppress", reason: "High churn risk — routed to retention, not promotion", body: input.message });
     } else if ((freq.get(c.id) ?? 0) >= 2) {
       plan.push({ customer: c, decision: "suppress", reason: `Frequency cap: ${freq.get(c.id)} messages in 7 days`, body: input.message });
+    } else if ((c.products.includes(input.product) || (input.product === "camera" && c.segment === "C" && c.products.length >= 3)) && !passesHealthGate({ openTickets: openTickets.get(c.id) ?? 0, serviceHold: c.serviceHold, lastCsat: c.lastCsat, lastOfferAt: null, health: c.health, healthStale: c.healthStale }, ctx.now).passed) {
+      const g = passesHealthGate({ openTickets: openTickets.get(c.id) ?? 0, serviceHold: c.serviceHold, lastCsat: c.lastCsat, lastOfferAt: null, health: c.health, healthStale: c.healthStale }, ctx.now);
+      plan.push({ customer: c, decision: "suppress", reason: `Health gate: ${g.checks.filter((x) => !x.passed).map((x) => x.label).join(" · ")}`, body: input.message });
     } else if (c.products.includes(input.product) || (input.product === "camera" && c.segment === "C" && c.products.length >= 3)) {
       const alt = !c.products.includes("smart_lock") ? "smart_lock" : !c.products.includes("hub") ? "hub" : "care";
       const altLabel = alt === "care" ? "HomeSphere Care" : PRODUCT_LABELS[alt];
@@ -428,7 +493,8 @@ export async function runCampaign(
         channel: input.channel,
         subject: input.name,
         body: p.body,
-        status: p.decision === "suppress" ? "suppressed" : input.channel === "whatsapp" ? "delivered" : "logged",
+        purpose: "promotional",
+        status: p.blocked ? "blocked" : p.decision === "suppress" ? "suppressed" : input.channel === "whatsapp" ? "delivered" : "logged",
         statusNote: p.decision === "suppress" ? p.reason : input.channel === "whatsapp" ? "WhatsApp simulation (in-app)" : !cfg ? "Email not configured — saved to the in-app outbox" : "Demo address — shown in the in-app outbox only",
         automationKey: "M3",
         sentBy: "Automation",

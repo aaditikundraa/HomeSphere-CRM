@@ -115,11 +115,11 @@ export default async function TicketPage({ params }: { params: Promise<{ id: str
                       <label className="text-sm">CSAT</label>
                       <select name="csat" className="input w-48" defaultValue="">
                         <option value="">Send survey (auto)</option>
-                        {[10, 9, 8, 7, 6, 5, 4, 3, 2, 1].map((n) => <option key={n} value={n}>Manual: {n}</option>)}
+                        {[5, 4, 3, 2, 1].map((n) => <option key={n} value={n}>Manual: {n}/5</option>)}
                       </select>
                       <button className="btn-primary flex-1">Resolve</button>
                     </div>
-                    <p className="text-[11px] text-muted">Resolving lifts any service hold and releases held renewals. A CSAT/NPS survey goes out automatically (or enter the score by hand): ≤ 6 → callback, CSAT ≥ 9 → referral and review ask.</p>
+                    <p className="text-[11px] text-muted">Resolving lifts any service hold and releases held renewals. A CSAT/NPS survey goes out automatically (or enter the score by hand): CSAT ≤ 2 (or NPS ≤ 6) → callback, CSAT ≥ 4/5 → referral and review ask.</p>
                   </form>
                 </div>
               </Card>
@@ -139,12 +139,12 @@ export default async function TicketPage({ params }: { params: Promise<{ id: str
           <AgentAssist t={t} customerName={c.name} entitlement={c.entitlement} complaintNumber={complaintNumber} canAct={canAct} back={back} />
 
           {canAct && t.status === "resolved" && (
-            <Card title="Satisfaction survey" actions={<AutomationTag k="V4" />} subtitle={t.csat != null ? `Answered: CSAT ${t.csat}/10${t.nps != null ? ` · NPS ${t.nps}/10` : ""}` : t.surveySentAt ? `Survey sent ${fmtDate(t.surveySentAt, true)} — waiting for the customer` : "No survey sent"}>
+            <Card title="Satisfaction survey" actions={<AutomationTag k="V4" />} subtitle={t.csat != null ? `Answered: CSAT ${t.csat}/5${t.nps != null ? ` · NPS ${t.nps}/10` : ""}` : t.surveySentAt ? `Survey sent ${fmtDate(t.surveySentAt, true)} — waiting for the customer` : "No survey sent"}>
               {t.csat == null && (
                 <form action={answerSurveyAction} className="flex flex-wrap items-center gap-2 px-5 py-4 text-sm">
                   <input type="hidden" name="ticketId" value={t.id} /><input type="hidden" name="customerId" value={t.customerId} /><input type="hidden" name="back" value={back} />
                   <span className="font-medium">Customer answers survey</span>
-                  CSAT <input name="csat" type="number" min={0} max={10} defaultValue={5} className="input w-16" />
+                  CSAT <input name="csat" type="number" min={1} max={5} defaultValue={4} className="input w-16" />/5
                   NPS <input name="nps" type="number" min={0} max={10} defaultValue={4} className="input w-16" />
                   <button className="btn-secondary btn-sm">Simulate answer</button>
                 </form>

@@ -13,9 +13,9 @@ export function isRealAddress(email: string) {
 
 /* ───────── Configuration: saved in the app (Settings → Email) or from environment variables ───────── */
 
-export const EMAIL_KEYS = ["email_host", "email_port", "email_user", "email_pass", "email_from", "email_demo_inbox"] as const;
+export const EMAIL_KEYS = ["email_host", "email_port", "email_user", "email_pass", "email_from", "email_demo_inbox", "email_allowlist"] as const;
 
-export type EmailConfig = { host: string; port: number; user: string; pass: string; from: string; demoInbox: string | null; source: "app" | "env" };
+export type EmailConfig = { host: string; port: number; user: string; pass: string; from: string; demoInbox: string | null; allowlist: string[]; source: "app" | "env" };
 
 function key() {
   return createHash("sha256").update(process.env.AUTH_SECRET || "homesphere-demo-fallback-secret-please-set-AUTH_SECRET").digest();
@@ -52,15 +52,26 @@ async function load() {
   const rows = await db.select().from(schema.settings).where(inArray(schema.settings.key, [...EMAIL_KEYS]));
   const m = Object.fromEntries(rows.map((r) => [r.key, r.value])) as Partial<Record<(typeof EMAIL_KEYS)[number], string>>;
   const demoInbox = m.email_demo_inbox?.trim() || null;
+  const allowlist = parseAllowlist(m.email_allowlist);
   let cfg: EmailConfig | null = null;
   const pass = m.email_pass ? decryptSecret(m.email_pass) : "";
   if (m.email_host && m.email_user && pass) {
-    cfg = { host: m.email_host, port: Number(m.email_port || 465), user: m.email_user, pass, from: m.email_from || `HomeSphere <${m.email_user}>`, demoInbox, source: "app" };
+    cfg = { host: m.email_host, port: Number(m.email_port || 465), user: m.email_user, pass, from: m.email_from || `HomeSphere <${m.email_user}>`, demoInbox, allowlist, source: "app" };
   } else if (process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS) {
-    cfg = { host: process.env.SMTP_HOST, port: Number(process.env.SMTP_PORT ?? 465), user: process.env.SMTP_USER, pass: process.env.SMTP_PASS, from: process.env.SMTP_FROM || `HomeSphere <${process.env.SMTP_USER}>`, demoInbox, source: "env" };
+    cfg = { host: process.env.SMTP_HOST, port: Number(process.env.SMTP_PORT ?? 465), user: process.env.SMTP_USER, pass: process.env.SMTP_PASS, from: process.env.SMTP_FROM || `HomeSphere <${process.env.SMTP_USER}>`, demoInbox, allowlist, source: "env" };
   }
   cache = { at: Date.now(), cfg, demoInbox };
   return cache;
+}
+
+export function parseAllowlist(raw: string | null | undefined) {
+  return [...new Set((raw ?? "").split(/[\s,;]+/).map((x) => x.trim().toLowerCase()).filter((x) => x.includes("@")))];
+}
+
+/** Safety rule: a real customer address is only emailed when it is on the allowlist (or is the sender / demo inbox). */
+export function onAllowlist(cfg: Pick<EmailConfig, "allowlist" | "user" | "demoInbox">, to: string) {
+  const t = to.trim().toLowerCase();
+  return t === cfg.user.toLowerCase() || t === (cfg.demoInbox ?? "").toLowerCase() || cfg.allowlist.includes(t);
 }
 
 export async function getEmailConfig() {
@@ -86,6 +97,7 @@ export async function emailStatus() {
     hasPassword: !!m.email_pass,
     passwordUnreadable: !!m.email_pass && !decryptSecret(m.email_pass as string),
     demoInbox,
+    allowlist: cfg?.allowlist ?? parseAllowlist(m.email_allowlist as string | undefined),
   };
 }
 
@@ -129,7 +141,7 @@ function takeRedirect() {
 export async function canDeliver(email: string) {
   const cfg = await getEmailConfig();
   if (!cfg) return false;
-  return isRealAddress(email) || !!cfg.demoInbox;
+  return isRealAddress(email) ? onAllowlist(cfg, email) : !!cfg.demoInbox;
 }
 
 function escapeHtml(s: string) {
@@ -163,6 +175,9 @@ export async function sendEmail(opts: { to: string; name: string; subject: strin
   let to = opts.to;
   let subject = opts.subject;
   let banner: string | undefined;
+  if (isRealAddress(opts.to) && !onAllowlist(cfg, opts.to)) {
+    return { status: "logged", note: "Not on the email allowlist — saved to the in-app outbox (add the address under Email settings → Allowlist)" };
+  }
   if (!isRealAddress(opts.to)) {
     if (!cfg.demoInbox) return { status: "logged", note: "Demo address — shown in the in-app outbox only (set a demo inbox in Email settings to receive these)" };
     if (opts.allowDemoCopy === false) return { status: "logged", note: "Demo address — first 3 emails of this run were copied to the demo inbox; the rest are in the in-app outbox" };

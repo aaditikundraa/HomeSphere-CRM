@@ -110,6 +110,10 @@ export default async function Demo() {
                   <span className="mb-1 block text-xs font-semibold text-muted">Demo inbox (optional)</span>
                   <input name="demoInbox" type="email" defaultValue={mail.demoInbox ?? ""} placeholder="where demo customers' emails go" className="input w-full" />
                 </label>
+                <label className="sm:col-span-2">
+                  <span className="mb-1 block text-xs font-semibold text-muted">Allowlist — real addresses that may receive emails (comma-separated)</span>
+                  <input name="allowlist" defaultValue={mail.allowlist.join(", ")} placeholder="you@gmail.com, classmate@gmail.com" className="input w-full" />
+                </label>
                 <div className="flex gap-2 sm:col-span-2">
                   <button className="btn-primary btn-sm">Save email settings</button>
                 </div>
@@ -125,7 +129,7 @@ export default async function Demo() {
                 </form>
               )}
               <p><b>Gmail:</b> turn on 2-Step Verification, then create an <b>app password</b> at myaccount.google.com → Security → App passwords, and paste it here. Your normal Gmail password will not work.</p>
-              <p><b>Who receives what:</b> customers with a real address get the email directly. Demo customers (example.com / homesphere.demo) are only copied to the <b>demo inbox</b>, at most 3 per run and 15 per 10 minutes, so a fast-forward stays quick.</p>
+              <p><b>Who receives what:</b> a customer with a real address gets the email only if that address is on the <b>allowlist</b> (your login and the demo inbox always are). Demo customers (example.com / homesphere.demo) are only copied to the <b>demo inbox</b>, at most 3 per run and 15 per 10 minutes, so a fast-forward stays quick.</p>
               <p>The password is encrypted before it is stored and is never shown again. Settings survive “Reset demo data”.</p>
               {isManager && mail.source === "app" && (
                 <form action={clearEmailSettingsAction}><button className="btn-ghost btn-sm text-red-600">Remove email settings</button></form>

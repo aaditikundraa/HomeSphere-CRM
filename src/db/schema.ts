@@ -36,6 +36,10 @@ export const reps = pgTable("reps", {
   capacity: integer("capacity").notNull().default(60),
   maxDealValue: integer("max_deal_value").notNull().default(100000),
   industries: jsonb("industries").$type<string[]>().notNull().default([]),
+  /** "core" reps take Part A leads; "partb" reps are the two Delhi NCR field reps of Part B Scenario A. */
+  pool: text("pool").notNull().default("core"),
+  /** Open deals reported by the sales system's pipeline snapshot (Part B reps). */
+  openDealsSnapshot: integer("open_deals_snapshot"),
 });
 
 export type Entitlement = "none" | "care" | "amc";
@@ -87,6 +91,18 @@ export const customers = pgTable("customers", {
   lastNps: integer("last_nps"),
   lastReviewAskAt: timestamp("last_review_ask_at"),
   flats: integer("flats"),
+  /* ── Part B: identity, ownership, health ── */
+  hsId: text("hs_id"),
+  mergedIntoId: integer("merged_into_id"),
+  ownerTeam: text("owner_team").$type<"marketing" | "sales" | "service">(),
+  ownerUser: text("owner_user"),
+  health: integer("health"),
+  healthReasons: jsonb("health_reasons").$type<string[]>(),
+  healthStale: boolean("health_stale").notNull().default(false),
+  healthUpdatedAt: timestamp("health_updated_at"),
+  valueTier: text("value_tier"),
+  fieldSources: jsonb("field_sources").$type<Record<string, { source: string; updatedAt: string }>>(),
+  partbKey: text("partb_key"),
   createdAt: timestamp("created_at").defaultNow().notNull(),
 });
 
@@ -101,7 +117,7 @@ export const leads = pgTable("leads", {
   intentScore: integer("intent_score").notNull().default(0),
   score: integer("score").notNull().default(0),
   stage: text("stage")
-    .$type<"new" | "nurture" | "mql" | "accepted" | "rejected" | "converted">()
+    .$type<"new" | "nurture" | "mql" | "accepted" | "rejected" | "converted" | "merged">()
     .notNull()
     .default("new"),
   nurtureTrack: text("nurture_track"),
@@ -111,6 +127,8 @@ export const leads = pgTable("leads", {
   handoffPriority: text("handoff_priority"),
   handoffSummary: text("handoff_summary"),
   isExistingCustomer: boolean("is_existing_customer").notNull().default(false),
+  ref: text("ref"),
+  mergedIntoLeadId: integer("merged_into_lead_id"),
   mode: text("mode"),
   createdAt: timestamp("created_at").notNull(),
   lastActivityAt: timestamp("last_activity_at").notNull(),
@@ -162,6 +180,8 @@ export const deals = pgTable("deals", {
   societyFlats: integer("society_flats"),
   perFlatPrice: integer("per_flat_price"),
   amcIncluded: boolean("amc_included").notNull().default(false),
+  /** Part B: "on hold – service" while a service hold is active. */
+  holdStatus: text("hold_status"),
   mode: text("mode"),
   createdAt: timestamp("created_at").notNull(),
 });
@@ -256,10 +276,11 @@ export const communications = pgTable("communications", {
   subject: text("subject").notNull().default(""),
   body: text("body").notNull(),
   status: text("status")
-    .$type<"sent" | "delivered" | "logged" | "suppressed" | "failed">()
+    .$type<"sent" | "delivered" | "logged" | "suppressed" | "failed" | "blocked">()
     .notNull()
     .default("logged"),
   statusNote: text("status_note"),
+  purpose: text("purpose").$type<Purpose>(),
   automationKey: text("automation_key"),
   sentBy: text("sent_by").notNull().default("Automation"),
   mode: text("mode").notNull().default("onesphere"),
@@ -354,5 +375,148 @@ export const chatMessages = pgTable("chat_messages", {
   customerId: integer("customer_id").notNull(),
   role: text("role").$type<"customer" | "bot" | "agent" | "system">().notNull(),
   body: text("body").notNull(),
+  createdAt: timestamp("created_at").notNull(),
+});
+
+/* ───────────────────────── Part B: integrated One HomeSphere system ───────────────────────── */
+
+export type Purpose = "service" | "transactional" | "promotional";
+export type ContactChannel = "whatsapp" | "email" | "sms" | "call";
+
+/** Every identifier we hold for a person (HS-ID = customers.hs_id). Mobile in E.164 is the person key. */
+export const identities = pgTable("identities", {
+  id: serial("id").primaryKey(),
+  customerId: integer("customer_id").notNull(),
+  kind: text("kind").$type<"mobile" | "email" | "cookie" | "app_id" | "session_token">().notNull(),
+  value: text("value").notNull(),
+  verified: boolean("verified").notNull().default(false),
+  source: text("source").notNull(),
+  createdAt: timestamp("created_at").notNull(),
+});
+
+export const consents = pgTable("consents", {
+  id: serial("id").primaryKey(),
+  customerId: integer("customer_id").notNull(),
+  channel: text("channel").$type<ContactChannel>().notNull(),
+  purpose: text("purpose").$type<Purpose>().notNull(),
+  granted: boolean("granted").notNull(),
+  changedBy: text("changed_by").notNull(),
+  reason: text("reason").notNull(),
+  updatedAt: timestamp("updated_at").notNull(),
+});
+
+export const mergeReviews = pgTable("merge_reviews", {
+  id: serial("id").primaryKey(),
+  survivorId: integer("survivor_id").notNull(),
+  candidateId: integer("candidate_id").notNull(),
+  matchType: text("match_type").$type<"email" | "name_city">().notNull(),
+  evidence: text("evidence").notNull(),
+  status: text("status").$type<"pending" | "approved" | "rejected">().notNull().default("pending"),
+  decidedBy: text("decided_by"),
+  decidedAt: timestamp("decided_at"),
+  createdAt: timestamp("created_at").notNull(),
+});
+
+export type MergeSnapshot = { customer: Record<string, unknown>; leads: { id: number; stage: string; mergedIntoLeadId: number | null }[] };
+export type MergeMoved = Record<string, number[]>;
+
+export const mergeLog = pgTable("merge_log", {
+  id: serial("id").primaryKey(),
+  survivorId: integer("survivor_id").notNull(),
+  absorbedId: integer("absorbed_id").notNull(),
+  rule: text("rule").notNull(),
+  before: jsonb("before").$type<{ survivor: MergeSnapshot; absorbed: MergeSnapshot }>().notNull(),
+  after: jsonb("after").$type<{ survivor: Record<string, unknown> }>().notNull(),
+  moved: jsonb("moved").$type<MergeMoved>().notNull(),
+  mergedBy: text("merged_by").notNull(),
+  undoneAt: timestamp("undone_at"),
+  undoneBy: text("undone_by"),
+  createdAt: timestamp("created_at").notNull(),
+});
+
+export type ContextPack = {
+  history: string[];
+  pagesViewed: string[];
+  downloads: string[];
+  budget: number | null;
+  timeline: string | null;
+  scoreReasons: string[];
+  consent: string[];
+  preferredChannel: string;
+};
+
+export const handoffs = pgTable("handoffs", {
+  id: serial("id").primaryKey(),
+  customerId: integer("customer_id").notNull(),
+  leadId: integer("lead_id"),
+  dealId: integer("deal_id"),
+  priorityTier: text("priority_tier").$type<"Hot" | "Warm">().notNull(),
+  slaHours: doublePrecision("sla_hours").notNull(),
+  slaDueAt: timestamp("sla_due_at").notNull(),
+  contextPack: jsonb("context_pack").$type<ContextPack>().notNull(),
+  repId: integer("rep_id"),
+  matchScores: jsonb("match_scores").$type<{ repId: number; name: string; score: number; parts: string[] }[]>().notNull().default([]),
+  confirmedAt: timestamp("confirmed_at"),
+  createdAt: timestamp("created_at").notNull(),
+});
+
+export const healthScores = pgTable("health_scores", {
+  id: serial("id").primaryKey(),
+  customerId: integer("customer_id").notNull(),
+  score: integer("score").notNull(),
+  reasons: jsonb("reasons").$type<string[]>().notNull().default([]),
+  stale: boolean("stale").notNull().default(false),
+  createdAt: timestamp("created_at").notNull(),
+});
+
+export const priorityLog = pgTable("priority_log", {
+  id: serial("id").primaryKey(),
+  customerId: integer("customer_id"),
+  claims: jsonb("claims").$type<{ key: string; level: string; action: string }[]>().notNull(),
+  winner: text("winner").notNull(),
+  reason: text("reason").notNull(),
+  createdAt: timestamp("created_at").notNull(),
+});
+
+/** Events received from the seven source systems (data-flow page, staleness rules). */
+export const sourceEvents = pgTable("source_events", {
+  id: serial("id").primaryKey(),
+  source: text("source").notNull(),
+  identifier: text("identifier").notNull(),
+  customerId: integer("customer_id"),
+  type: text("type").notNull(),
+  createdAt: timestamp("created_at").notNull(),
+});
+
+export const scoreOverrides = pgTable("score_overrides", {
+  id: serial("id").primaryKey(),
+  customerId: integer("customer_id").notNull(),
+  leadId: integer("lead_id"),
+  field: text("field").notNull(),
+  oldValue: text("old_value"),
+  newValue: text("new_value").notNull(),
+  reason: text("reason").notNull(),
+  changedBy: text("changed_by").notNull(),
+  createdAt: timestamp("created_at").notNull(),
+});
+
+export type TimelineMsg = { channel: string; purpose: string; text: string; reason?: string };
+
+/** Part B scenario timelines (one row per replayed step). */
+export const partbSteps = pgTable("partb_steps", {
+  id: serial("id").primaryKey(),
+  scenario: text("scenario").$type<"A" | "B">().notNull(),
+  step: integer("step").notNull(),
+  at: timestamp("at").notNull(),
+  title: text("title").notNull(),
+  event: text("event").notNull(),
+  analytics: text("analytics").notNull().default(""),
+  rule: text("rule").notNull().default(""),
+  codes: jsonb("codes").$type<string[]>().notNull().default([]),
+  decision: text("decision").notNull().default(""),
+  handoff: text("handoff").notNull().default(""),
+  crmUpdates: jsonb("crm_updates").$type<string[]>().notNull().default([]),
+  sent: jsonb("sent").$type<TimelineMsg[]>().notNull().default([]),
+  blocked: jsonb("blocked").$type<TimelineMsg[]>().notNull().default([]),
   createdAt: timestamp("created_at").notNull(),
 });

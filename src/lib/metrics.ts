@@ -96,7 +96,7 @@ export async function computeRaw(mode: Mode, now?: Date): Promise<RawMetrics> {
   // M3
   const m3 = comms.filter((c) => c.automationKey === "M3");
   const suppressedByReason: Record<string, number> = {};
-  for (const c of m3.filter((c) => c.status === "suppressed")) {
+  for (const c of m3.filter((c) => c.status === "suppressed" || c.status === "blocked")) {
     const r = (c.statusNote ?? "Other").replace(/\s*\(.*\)$/, "").replace(/:\s*Ticket #\d+.*$/, "").replace(/:\s*\d+ messages.*$/, "");
     suppressedByReason[r] = (suppressedByReason[r] ?? 0) + 1;
   }
@@ -110,7 +110,7 @@ export async function computeRaw(mode: Mode, now?: Date): Promise<RawMetrics> {
   const loads = sellers.map((r) => openMd.filter((d) => d.repId === r.id).length);
 
   // S3 — quotes without follow-up, duplicate contacts
-  const outbound = comms.filter((c) => c.direction === "outbound" && c.status !== "suppressed");
+  const outbound = comms.filter((c) => c.direction === "outbound" && c.status !== "suppressed" && c.status !== "blocked");
   const quoted = md.filter((d) => d.quoteSentAt && at.getTime() - d.quoteSentAt.getTime() >= 7 * DAY);
   const quotesNoFollowUp = quoted.filter((d) => {
     const after = d.quoteSentAt!.getTime() + 3600_000;
@@ -176,7 +176,7 @@ export async function computeRaw(mode: Mode, now?: Date): Promise<RawMetrics> {
     if (a) alertMins.push(Math.max(0, (a.createdAt.getTime() - t.createdAt.getTime()) / 60_000));
   }
   const holds = new Set(runs.filter((r) => r.automationKey === "V4" && r.actions.some((a) => /hold on/i.test(a) || /service hold/i.test(a)) && r.outcome !== "skipped").map((r) => r.customerId)).size;
-  const blockedDuringHold = comms.filter((c) => c.status === "suppressed" && /hold|complaint/i.test(c.statusNote ?? "")).length;
+  const blockedDuringHold = comms.filter((c) => (c.status === "suppressed" || c.status === "blocked") && /hold|complaint/i.test(c.statusNote ?? "")).length;
 
   // V5
   const live = customers.filter((c) => c.status === "customer");

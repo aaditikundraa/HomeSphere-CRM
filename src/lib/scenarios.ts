@@ -227,7 +227,7 @@ export const SCENARIOS: Scenario[] = [
   {
     id: "resolve-sumidha",
     team: "cross",
-    title: "Resolve Sumidha's complaint (CSAT 9)",
+    title: "Resolve Sumidha's complaint (CSAT 5/5)",
     brief: "§1 — recovery, then renewal",
     automations: ["V4", "V5", "MP"],
     run: async (ctx) => {
@@ -236,7 +236,7 @@ export const SCENARIOS: Scenario[] = [
       const pending = open.filter((t) => t.status !== "resolved");
       if (!pending.length) return { message: "Sumidha has no open tickets — run the complaint scenario first.", link: `/customers/${c.id}` };
       for (const t of pending) await resolveTicket(ctx, t.id, 9, "Replaced doorbell and garden camera; senior manager followed up.", "Demo");
-      return { message: "Hold lifted → renewal released with a free month → selling resumes → referral invitation sent (CSAT 9).", link: `/customers/${c.id}` };
+      return { message: "Hold lifted → renewal released with a free month → selling resumes → referral invitation sent (CSAT 5/5).", link: `/customers/${c.id}` };
     },
   },
   {
@@ -254,7 +254,7 @@ export const SCENARIOS: Scenario[] = [
   {
     id: "referral",
     team: "marketing",
-    title: "Happy customer (CSAT 10) refers a friend",
+    title: "Happy customer (CSAT 5/5) refers a friend",
     brief: "§1 — satisfied customer refers a friend",
     automations: ["MP", "M1", "S1"],
     run: async (ctx) => {
@@ -263,7 +263,7 @@ export const SCENARIOS: Scenario[] = [
       await resolveTicket(ctx, t.id, 10, "Explained Care cloud storage.", "Demo");
       const n = uniq();
       const r = await createEnquiry(ctx, { name: "Rohan Joshi", email: `rohan.joshi.${n}@example.com`, phone: `+91905${n}`, city: "Pune", segment: "B", propertyType: "Apartment", homeOwner: true, source: "Customer referral", enquiry: "customer_referral", productInterest: "smart_lock", budget: 40000, referredById: c.id });
-      return { message: "Neha got a referral invitation after CSAT 10; her friend Rohan enquired through her link, was fast-tracked, and Neha was thanked.", link: `/customers/${r.customerId}` };
+      return { message: "Neha got a referral invitation after CSAT 5/5; her friend Rohan enquired through her link, was fast-tracked, and Neha was thanked.", link: `/customers/${r.customerId}` };
     },
   },
   {
@@ -348,12 +348,12 @@ export const SCENARIOS: Scenario[] = [
   {
     id: "survey-detractor",
     team: "service",
-    title: "Customer answers the survey with CSAT 4 / NPS 3 (detractor)",
+    title: "Customer answers the survey with CSAT 2/5 / NPS 3 (detractor)",
     brief: "§5 — satisfaction loop",
     automations: ["V4", "V5", "MP"],
     run: async (ctx) => {
       const c = await customerByName("Amit Shah");
-      const route = await answerSurvey(ctx, { customerId: c.id, csat: 4, nps: 3 }, "Demo");
+      const route = await answerSurvey(ctx, { customerId: c.id, csat: 2, nps: 3 }, "Demo");
       return { message: ctx.mode === "legacy" ? "Legacy: the score lands in a spreadsheet — no callback." : `Routed as ${route}: callback task for the team lead, churn re-scored.`, link: `/customers/${c.id}` };
     },
   },

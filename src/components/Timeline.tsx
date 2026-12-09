@@ -1,4 +1,5 @@
 import { desc, eq } from "drizzle-orm";
+import { NOT_SENT } from "@/lib/engine/shared/contactPolicy";
 import { db, schema } from "@/db";
 import { TEAM_META } from "@/lib/engine/catalog";
 import { AutomationTag, Chip, fmtDate } from "./ui";
@@ -40,24 +41,24 @@ export async function Timeline({ customerId, team, limit = 60, back }: { custome
           );
         }
         const c = it.c!;
-        const Icon = c.status === "suppressed" ? Ban : c.channel === "email" ? Mail : c.channel === "whatsapp" ? MessageCircle : Phone;
-        const bg = c.status === "suppressed" ? "#d97706" : c.channel === "whatsapp" ? "#25a35a" : c.channel === "email" ? "#35619A" : "#5C2F8C";
+        const Icon = NOT_SENT.has(c.status) ? Ban : c.channel === "email" ? Mail : c.channel === "whatsapp" ? MessageCircle : Phone;
+        const bg = NOT_SENT.has(c.status) ? "#d97706" : c.channel === "whatsapp" ? "#25a35a" : c.channel === "email" ? "#35619A" : "#5C2F8C";
         return (
           <li key={it.id} className="relative flex gap-3 pb-4 pl-1">
             <span className="mt-1 flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-white" style={{ background: bg }}>
               <Icon size={12} />
             </span>
-            <div className={`min-w-0 flex-1 rounded-lg border p-2.5 ${c.status === "suppressed" ? "border-amber-200 bg-amber-50/60" : "border-line bg-[#fbfbfe]"}`}>
+            <div className={`min-w-0 flex-1 rounded-lg border p-2.5 ${NOT_SENT.has(c.status) ? "border-amber-200 bg-amber-50/60" : "border-line bg-[#fbfbfe]"}`}>
               <div className="flex flex-wrap items-center gap-1.5 text-xs">
                 <span className="font-semibold capitalize">{c.channel === "call" ? "Call" : c.channel}</span>
                 {c.subject && <span className="font-medium text-ink">· {c.subject}</span>}
                 <AutomationTag k={c.automationKey} />
-                <Chip tone={c.status === "suppressed" ? "amber" : c.status === "sent" ? "green" : c.status === "failed" ? "red" : "slate"}>
-                  {c.status === "suppressed" ? "not sent — suppressed" : c.status === "sent" ? "delivered to inbox" : c.status}
+                <Chip tone={NOT_SENT.has(c.status) ? "amber" : c.status === "sent" ? "green" : c.status === "failed" ? "red" : "slate"}>
+                  {c.status === "blocked" ? "not sent — blocked by contact policy" : NOT_SENT.has(c.status) ? "not sent — suppressed" : c.status === "sent" ? "delivered to inbox" : c.status}
                 </Chip>
                 {c.mode === "legacy" && <Chip tone="amber">before</Chip>}
               </div>
-              <div className={`mt-1 whitespace-pre-line text-xs ${c.status === "suppressed" ? "text-amber-900 line-through decoration-amber-400" : "text-[#46455f]"}`}>{c.body.length > 320 ? c.body.slice(0, 320) + "…" : c.body}</div>
+              <div className={`mt-1 whitespace-pre-line text-xs ${NOT_SENT.has(c.status) ? "text-amber-900 line-through decoration-amber-400" : "text-[#46455f]"}`}>{c.body.length > 320 ? c.body.slice(0, 320) + "…" : c.body}</div>
               {c.statusNote && <div className="mt-1 text-[11px] text-muted">{c.statusNote}</div>}
               <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px] text-[#a3a2b8]">
                 <span>{fmtDate(c.createdAt, true)} · {c.sentBy}</span>

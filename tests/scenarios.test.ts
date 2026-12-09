@@ -46,7 +46,7 @@ describe("All demo scenarios — One HomeSphere mode", () => {
     expect(deal.nextBestAction).toMatch(/Pause selling/);
     await runScenario("campaign");
     const comms = await db.select().from(schema.communications).where(eq(schema.communications.customerId, s.id));
-    expect(comms.some((c) => c.status === "suppressed" && c.automationKey === "M3")).toBe(true);
+    expect(comms.some((c) => (c.status === "suppressed" || c.status === "blocked") && c.automationKey === "M3")).toBe(true);
     await runScenario("resolve-sumidha");
     s = await byName("Sumidha Kapoor");
     expect(s.serviceHold).toBe(false);

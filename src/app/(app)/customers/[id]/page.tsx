@@ -4,7 +4,7 @@ import { desc, eq } from "drizzle-orm";
 import { db, schema } from "@/db";
 import { requireSession } from "@/lib/auth";
 import { getCtx, inr } from "@/lib/core";
-import { emailConfigured } from "@/lib/email";
+import { canDeliver, emailConfigured } from "@/lib/email";
 import { ENQUIRY_TYPES, PRODUCT_LABELS, STAGE_LABEL, type Stage } from "@/lib/engine/scoring";
 import { AutomationTag, Card, Chip, PageHeader, PriorityBadge, ScoreBar, SegmentBadge, fmtDate } from "@/components/ui";
 import { Timeline } from "@/components/Timeline";
@@ -60,7 +60,7 @@ export default async function CustomerPage({ params }: { params: Promise<{ id: s
         <div className="space-y-6">
           <Customer360Panel customerId={c.id} now={ctx.now} />
 
-          <Card title="Send a message" accent="#31318C" subtitle={demoAddress ? "This is a demo address — messages appear in the timeline and Message centre. Change the email below to a real inbox to deliver." : (await emailConfigured()) ? `Emails are delivered for real to ${c.email}` : "Email sending isn't configured yet — messages are saved to the in-app outbox."}>
+          <Card title="Send a message" accent="#31318C" subtitle={demoAddress ? "This is a demo address — messages appear in the timeline and Message centre. Change the email below to a real inbox to deliver." : (await canDeliver(c.email)) ? `Emails are delivered for real to ${c.email}` : (await emailConfigured()) ? `${c.email} is not on the email allowlist — messages stay in the in-app outbox (add it under Demo → Email settings).` : "Email sending isn't configured yet — messages are saved to the in-app outbox."}>
             <form action={sendCustomerMessageAction} className="space-y-2 px-5 py-4">
               <input type="hidden" name="customerId" value={c.id} /><input type="hidden" name="back" value={back} />
               <select name="channel" className="input"><option value="email">Email</option><option value="whatsapp">WhatsApp (simulated)</option></select>
@@ -96,7 +96,7 @@ export default async function CustomerPage({ params }: { params: Promise<{ id: s
               <form action={answerSurveyAction} className="flex flex-wrap items-center gap-2 border-t border-line px-5 py-3 text-sm">
                 <input type="hidden" name="customerId" value={c.id} /><input type="hidden" name="back" value={back} />
                 <span className="font-medium">Customer answers survey</span>
-                CSAT <input name="csat" type="number" min={0} max={10} defaultValue={9} className="input w-16" />
+                CSAT <input name="csat" type="number" min={1} max={5} defaultValue={5} className="input w-16" />/5
                 NPS <input name="nps" type="number" min={0} max={10} defaultValue={9} className="input w-16" />
                 <button className="btn-secondary btn-sm">Submit</button>
               </form>

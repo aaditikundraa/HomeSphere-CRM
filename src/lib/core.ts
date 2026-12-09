@@ -1,8 +1,9 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { db, schema } from "@/db";
-import { and, eq, gte, inArray, lte, ne } from "drizzle-orm";
+import { and, eq, gte, inArray, lte, notInArray } from "drizzle-orm";
 import { isRealAddress, sendEmail } from "./email";
 import { contactGuardDecision, teamOfAutomation, type RecentContact } from "./engine/scoring";
+import { createPolicyCache, decideContact, dedupeKeyOf, purposeFor, type PolicyCache, type PolicyTeam, type Purpose } from "./engine/shared/contactPolicy";
 
 export type Mode = "legacy" | "onesphere";
 export type Ctx = { now: Date; mode: Mode; offsetDays: number };
@@ -60,6 +61,8 @@ type Batch = {
   /** SMTP sends started in this batch; awaited (in parallel) before the outbox rows are written. */
   sends: Promise<void>[];
   demoCopies: number;
+  /** Contact-policy facts for every customer, loaded once per run (Part B shared engine). */
+  policy: PolicyCache | null;
 };
 const batchStore = new AsyncLocalStorage<Batch>();
 
@@ -88,7 +91,7 @@ export async function flushBatch() {
 export async function withBatch<T>(fn: () => Promise<T>): Promise<T> {
   if (batchStore.getStore()) return fn();
   const keys = await db.select({ key: schema.onceFlags.key }).from(schema.onceFlags);
-  const b: Batch = { activities: [], notifications: [], runs: [], comms: [], approvals: [], onceKeys: new Set(keys.map((k) => k.key)), newOnce: [], people: null, sends: [], demoCopies: 0 };
+  const b: Batch = { activities: [], notifications: [], runs: [], comms: [], approvals: [], onceKeys: new Set(keys.map((k) => k.key)), newOnce: [], people: null, sends: [], demoCopies: 0, policy: null };
   return batchStore.run(b, async () => {
     try {
       return await fn();
@@ -205,8 +208,10 @@ function commValues(
   m: { customerId: number; channel: "email" | "whatsapp" | "call" | "in_app"; subject?: string; body: string; automationKey?: string; sentBy?: string; kind?: string },
   status: NonNullable<(typeof schema.communications.$inferInsert)["status"]>,
   statusNote: string | null,
+  purpose?: Purpose,
 ): typeof schema.communications.$inferInsert {
   return {
+    purpose: purpose ?? null,
     customerId: m.customerId,
     channel: m.channel,
     subject: m.subject ?? "",
@@ -233,10 +238,30 @@ export async function sendMessage(
     sentBy?: string;
     suppressedReason?: string;
     kind?: string;
+    /** service | transactional | promotional — defaults from the automation key. */
+    purpose?: Purpose;
   },
 ) {
-  let status: "sent" | "delivered" | "logged" | "suppressed" | "failed" = "logged";
+  let status: "sent" | "delivered" | "logged" | "suppressed" | "failed" | "blocked" = "logged";
   let statusNote: string | null = null;
+  const purpose = m.purpose ?? purposeFor(m.automationKey, m.kind);
+
+  // Shared contact policy (One HomeSphere mode): consent → hold → single owner → weekly cap → 48 h duplicate.
+  if (!m.suppressedReason && ctx.mode === "onesphere" && m.channel !== "in_app") {
+    const decision = await checkPolicy(ctx, {
+      customerId: m.customerId,
+      team: teamOfAutomation(m.automationKey, m.sentBy) as PolicyTeam,
+      channel: m.channel,
+      purpose,
+      dedupeKey: dedupeKeyOf(m),
+      sender: m.sentBy ?? "Automation",
+    });
+    if (!decision.allow) {
+      status = "blocked";
+      statusNote = decision.reason;
+      return writeComm(ctx, m, purpose, status, statusNote);
+    }
+  }
 
   if (m.suppressedReason) {
     status = "suppressed";
@@ -259,7 +284,7 @@ export async function sendMessage(
       allowDemoCopy: !b || isRealAddress(customer.email) || b.demoCopies++ < 3,
     };
     if (b) {
-      const values = commValues(ctx, m, "logged", null);
+      const values = commValues(ctx, m, "logged", null, purpose);
       b.comms.push(values);
       b.sends.push(
         sendEmail(email).then((res) => {
@@ -277,7 +302,17 @@ export async function sendMessage(
     statusNote = "WhatsApp simulation (in-app)";
   }
 
-  const values = commValues(ctx, m, status, statusNote);
+  return writeComm(ctx, m, purpose, status, statusNote);
+}
+
+async function writeComm(
+  ctx: Ctx,
+  m: Parameters<typeof commValues>[1],
+  purpose: Purpose,
+  status: NonNullable<(typeof schema.communications.$inferInsert)["status"]>,
+  statusNote: string | null,
+) {
+  const values = commValues(ctx, m, status, statusNote, purpose);
   const batch = batchStore.getStore();
   if (batch) {
     batch.comms.push(values);
@@ -285,6 +320,32 @@ export async function sendMessage(
   }
   const [row] = await db.insert(schema.communications).values(values).returning();
   return row;
+}
+
+/** Runs the shared contact policy; in a batched run the facts are loaded once for every customer. */
+export async function checkPolicy(ctx: Ctx, req: Parameters<typeof decideContact>[0]) {
+  const b = batchStore.getStore();
+  let cache: PolicyCache;
+  if (b) {
+    if (!b.policy) {
+      await flushBatch();
+      b.policy = createPolicyCache(ctx.now);
+      const all = await db.select({ id: schema.customers.id }).from(schema.customers);
+      await b.policy.load(all.map((c) => c.id));
+    }
+    cache = b.policy;
+  } else cache = createPolicyCache(ctx.now);
+  await cache.load([req.customerId]);
+  const f = cache.facts.get(req.customerId);
+  const decision = f ? decideContact(req, f, ctx.now) : { allow: true, reason: "", rule: "ok" as const };
+  if (decision.allow && b) cache.note(req.customerId, { at: ctx.now, purpose: req.purpose, dedupeKey: req.dedupeKey ?? "", team: req.team });
+  return decision;
+}
+
+/** Forget cached policy facts (after a hold, consent or ownership change inside a run). */
+export function resetPolicyCache() {
+  const b = batchStore.getStore();
+  if (b) b.policy = null;
 }
 
 /* ── Global contact guard ──
@@ -308,7 +369,7 @@ export async function loadContactGuard(ctx: Ctx, customerIds?: number[]): Promis
           gte(schema.communications.createdAt, since),
           lte(schema.communications.createdAt, ctx.now),
           eq(schema.communications.direction, "outbound"),
-          ne(schema.communications.status, "suppressed"),
+          notInArray(schema.communications.status, ["suppressed", "blocked"]),
           ids ? inArray(schema.communications.customerId, ids) : undefined,
         ),
       ),

@@ -98,17 +98,17 @@ describe("S5 next-best action", () => {
 
 describe("V5 churn & growth", () => {
   it("flags all eight disengagement indicators", () => {
-    const c = churnScore({ appUsageChange: -60, deviceUsageChange: -50, techComplaints60: 2, lastCsat: 4, careStatus: "expired", offerNonResponses: 3, negativeSentimentRecent: true, devicesRemoved: 1 });
+    const c = churnScore({ appUsageChange: -60, deviceUsageChange: -50, techComplaints60: 2, lastCsat: 2, careStatus: "expired", offerNonResponses: 3, negativeSentimentRecent: true, devicesRemoved: 1 });
     expect(c.reasons).toHaveLength(8);
     expect(c.level).toBe("high");
   });
   it("offers a smart lock to a happy camera-only customer", () => {
-    const g = { segment: "B", products: ["camera", "doorbell"], careStatus: "active", warrantyEndDate: null, careRenewalDate: null, openTickets: 0, serviceHold: false, lastCsat: 9, lastOfferAt: null, churnLevel: "low" };
+    const g = { segment: "B", products: ["camera", "doorbell"], careStatus: "active", warrantyEndDate: null, careRenewalDate: null, openTickets: 0, serviceHold: false, lastCsat: 5, lastOfferAt: null, churnLevel: "low" };
     expect(growthOpportunity(g, now)?.code).toBe("smart_lock");
     expect(healthGate(g, now).passed).toBe(true);
   });
   it("blocks offers while a complaint is open", () => {
-    const g = { segment: "B", products: ["camera"], careStatus: "active", warrantyEndDate: null, careRenewalDate: null, openTickets: 1, serviceHold: true, lastCsat: 4, lastOfferAt: null, churnLevel: "low" };
+    const g = { segment: "B", products: ["camera"], careStatus: "active", warrantyEndDate: null, careRenewalDate: null, openTickets: 1, serviceHold: true, lastCsat: 2, lastOfferAt: null, churnLevel: "low" };
     expect(healthGate(g, now).passed).toBe(false);
   });
 });
@@ -168,10 +168,11 @@ describe("Upgrade — entitlement, stages, stakeholders, guard, surveys", () => 
   });
 
   it("routes detractors and promoters", () => {
-    expect(surveyRoute(5, null)).toBe("detractor");
-    expect(surveyRoute(8, 4)).toBe("detractor");
-    expect(surveyRoute(9, 9)).toBe("promoter");
-    expect(surveyRoute(7, 8)).toBe("passive");
+    // CSAT is on the 5-point scale (Part B); NPS stays 0–10.
+    expect(surveyRoute(2, null)).toBe("detractor");
+    expect(surveyRoute(4, 4)).toBe("detractor");
+    expect(surveyRoute(5, 9)).toBe("promoter");
+    expect(surveyRoute(3, 8)).toBe("passive");
   });
 
   it("win-back: never on hold; A/B offer, C/D approval", () => {

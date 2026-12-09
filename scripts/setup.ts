@@ -2,6 +2,7 @@
 import { migrate } from "drizzle-orm/node-postgres/migrator";
 import { db, pool } from "../src/db";
 import { resetAndSeed } from "../src/lib/seed";
+import { ensurePartB } from "../src/lib/partb/seed";
 
 async function main() {
   if (!process.env.DATABASE_URL) {
@@ -18,6 +19,8 @@ async function main() {
   } else {
     console.log(`[setup] Database already has ${rows[0].n} users — keeping data.`);
   }
+  console.log("[setup] Ensuring Part B data (idempotent)…");
+  await ensurePartB();
   await pool.end();
   console.log("[setup] Done.");
 }

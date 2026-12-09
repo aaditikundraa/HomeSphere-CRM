@@ -128,6 +128,10 @@ export async function saveEmailSettingsAction(form: FormData) {
     await setSetting("email_user", user);
     await setSetting("email_from", from || `HomeSphere <${user}>`);
     await setSetting("email_demo_inbox", demoInbox);
+    const allowlist = String(form.get("allowlist") ?? "").split(/[\s,;]+/).map((x) => x.trim().toLowerCase()).filter(Boolean);
+    const bad = allowlist.find((a) => !email.safeParse(a).success);
+    if (bad) throw new Error(`"${bad}" in the allowlist is not an email address.`);
+    await setSetting("email_allowlist", allowlist.join(", "));
     if (pass) await setSetting("email_pass", encryptSecret(pass));
     clearEmailCache();
     return "Email settings saved. Use “Send test email” to check the login.";
@@ -492,7 +496,7 @@ export async function answerSurveyAction(form: FormData) {
     const csat = Number(form.get("csat"));
     const npsRaw = String(form.get("nps") ?? "");
     const nps = npsRaw === "" ? null : Number(npsRaw);
-    if (!(csat >= 0 && csat <= 10) || (nps != null && !(nps >= 0 && nps <= 10))) throw new Error("Scores must be 0–10.");
+    if (!(csat >= 1 && csat <= 5) || (nps != null && !(nps >= 0 && nps <= 10))) throw new Error("CSAT must be 1–5 and NPS 0–10.");
     const ticketId = form.get("ticketId") ? Number(form.get("ticketId")) : null;
     const route = await E.answerSurvey(await getCtx(), { customerId: Number(form.get("customerId")), ticketId, csat, nps }, `Simulated by ${s.name}`);
     return route === "detractor" ? "Detractor — callback task created and churn re-scored." : route === "promoter" ? "Promoter — referral and review asks checked." : "Passive — score stored.";

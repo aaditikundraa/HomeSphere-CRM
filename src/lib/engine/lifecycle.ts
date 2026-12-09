@@ -139,11 +139,11 @@ export async function answerSurvey(ctx: Ctx, input: { customerId: number; ticket
   const { customerId, ticketId, csat, nps } = input;
   if (ticketId) await db.update(schema.tickets).set({ csat, nps }).where(eq(schema.tickets.id, ticketId));
   await db.update(schema.customers).set({ lastCsat: csat, ...(nps != null ? { lastNps: nps } : {}) }).where(eq(schema.customers.id, customerId));
-  await logActivity(ctx, { customerId, team: "service", type: "survey", title: `Survey answered: CSAT ${csat}/10${nps != null ? ` · NPS ${nps}/10` : ""}`, detail: ticketId ? `Ticket #${ticketId} · ${by}` : by, automationKey: "V4" });
+  await logActivity(ctx, { customerId, team: "service", type: "survey", title: `Survey answered: CSAT ${csat}/5${nps != null ? ` · NPS ${nps}/10` : ""}`, detail: ticketId ? `Ticket #${ticketId} · ${by}` : by, automationKey: "V4" });
   return routeSurvey(ctx, customerId, csat, nps);
 }
 
-/** Detractor (≤ 6) → callback approval + churn re-score. Promoter (CSAT ≥ 9) → referral + review ask, only when healthy. */
+/** Detractor (CSAT ≤ 2 or NPS ≤ 6) → callback approval + churn re-score. Promoter (CSAT ≥ 4/5) → referral + review ask, only when healthy. */
 export async function routeSurvey(ctx: Ctx, customerId: number, csat: number | null, nps: number | null) {
   const route = surveyRoute(csat, nps);
   if (ctx.mode === "legacy") {
@@ -176,7 +176,7 @@ export async function routeSurvey(ctx: Ctx, customerId: number, csat: number | n
       await sendMessage(ctx, {
         customerId,
         channel: "whatsapp",
-        body: `Thank you for the ${csat}/10, ${first(c)}! If a friend or neighbour is thinking about home security, share your referral link — they get ₹2,000 off and you get ₹2,000 credit when they install: homesphere.in/r/${c.id}`,
+        body: `Thank you for the ${csat}/5, ${first(c)}! If a friend or neighbour is thinking about home security, share your referral link — they get ₹2,000 off and you get ₹2,000 credit when they install: homesphere.in/r/${c.id}`,
         automationKey: "MP",
       });
       actions.push("Referral invitation sent");
@@ -191,7 +191,7 @@ export async function routeSurvey(ctx: Ctx, customerId: number, csat: number | n
       customerId,
       trigger: "Survey answered",
       conditions: [
-        { label: "Promoter (CSAT ≥ 9)", passed: true, value },
+        { label: "Promoter (CSAT ≥ 4/5)", passed: true, value },
         { label: "No open complaint", passed: !openComplaint },
         { label: "No review ask in 90 days", passed: reviewOk },
       ],
@@ -304,7 +304,7 @@ export async function lifecycleDaily(ctx: Ctx) {
     const wb = winbackRoute(c, ctx.now);
     if (!wb.eligible || budget <= 0) continue;
     const open = tickets.filter((t) => t.customerId === c.id && t.status !== "resolved");
-    const gate = healthGate({ segment: c.segment, products: c.products, careStatus: c.careStatus, warrantyEndDate: c.warrantyEndDate, careRenewalDate: c.careRenewalDate, openTickets: open.length, serviceHold: c.serviceHold, lastCsat: c.lastCsat, lastOfferAt: lastOffer.get(c.id) ?? null, churnLevel: c.churnScore >= 50 ? "high" : c.churnScore >= 30 ? "medium" : "low" }, ctx.now);
+    const gate = healthGate({ segment: c.segment, products: c.products, careStatus: c.careStatus, warrantyEndDate: c.warrantyEndDate, careRenewalDate: c.careRenewalDate, openTickets: open.length, serviceHold: c.serviceHold, lastCsat: c.lastCsat, lastOfferAt: lastOffer.get(c.id) ?? null, churnLevel: c.churnScore >= 50 ? "high" : c.churnScore >= 30 ? "medium" : "low", health: c.health, healthStale: c.healthStale }, ctx.now);
     const period = Math.floor(ctx.now.getTime() / (14 * DAY));
     if (!gate.passed) {
       if (await once(`v5-winback-blocked-${c.id}-${period}`)) {

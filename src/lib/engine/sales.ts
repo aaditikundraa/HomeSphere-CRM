@@ -1,4 +1,5 @@
 import { db, schema } from "@/db";
+import { passesHealthGate } from "./shared/health";
 import { and, eq, inArray, isNotNull, isNull, notInArray, sql } from "drizzle-orm";
 import { Ctx, ContactGuard, DAY, inr, isEnabled, loadContactGuard, logActivity, notify, once, recordRun, requestApproval, sendMessage } from "../core";
 import { draftProposal } from "../ai";
@@ -42,7 +43,8 @@ export function dealInput(d: DealRow, c: CustomerRow, sh: StakeholderRow[]) {
 }
 
 export async function repsWithLoad(): Promise<RepInfo[]> {
-  const reps = await db.select().from(schema.reps);
+  // Part B's two scenario reps (pool "partb") only take Part B leads.
+  const reps = await db.select().from(schema.reps).where(eq(schema.reps.pool, "core"));
   const loads = await db
     .select({ repId: schema.deals.repId, n: sql<number>`count(*)::int` })
     .from(schema.deals)
@@ -502,6 +504,15 @@ export async function decideNba(ctx: Ctx, dealId: number, accept: boolean, note:
   const sh = await db.select().from(schema.stakeholders).where(eq(schema.stakeholders.dealId, dealId));
   const code = nextBestAction(dealInput(d, c, sh), ctx.now)?.code;
   const actions: string[] = [];
+  // Part B: a cross-sell to an existing customer must pass the shared health gate first.
+  if (accept && code && c.status === "customer" && ctx.mode === "onesphere") {
+    const open = await db.select({ id: schema.tickets.id }).from(schema.tickets).where(and(eq(schema.tickets.customerId, c.id), inArray(schema.tickets.status, ["open", "in_progress", "escalated"])));
+    const gate = passesHealthGate({ openTickets: open.length, serviceHold: c.serviceHold, lastCsat: c.lastCsat, lastOfferAt: null, health: c.health, healthStale: c.healthStale }, ctx.now);
+    if (!gate.passed) {
+      await recordRun(ctx, { key: "S5", customerId: c.id, trigger: `Cross-sell action accepted by ${by}`, conditions: gate.checks, actions: ["Cross-sell NOT executed — health gate failed", "Opportunity stays paused"], outcome: "suppressed" });
+      throw new Error(`Health gate failed: ${gate.checks.filter((x) => !x.passed).map((x) => x.label).join(" · ")}`);
+    }
+  }
   if (accept && code) {
     const first = c.name.split(" ")[0];
     switch (code) {

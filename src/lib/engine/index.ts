@@ -1,3 +1,4 @@
+import { syncBatchSources } from "./shared/dataSources";
 import { db, schema } from "@/db";
 import { eq } from "drizzle-orm";
 import { Ctx, DAY, getCtx, inr, logActivity, sendMessage, setSetting, withBatch } from "../core";
@@ -16,6 +17,7 @@ export async function runDaily(ctx: Ctx) {
 }
 
 async function runDailyInner(ctx: Ctx) {
+  await syncBatchSources(ctx.now); // nightly billing batch + telemetry roll-up (Part B data flow)
   const reminders = await salesDaily(ctx);
   const dormant = await reengageDormant(ctx);
   const svc = await serviceDaily(ctx);

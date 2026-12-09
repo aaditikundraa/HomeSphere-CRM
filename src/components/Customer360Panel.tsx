@@ -45,7 +45,7 @@ export async function Customer360Panel({ customerId, now, ticketId }: { customer
         <Row k="Entitlement" v={c.entitlement === "amc" ? `Business AMC · 4 h SLA${c.entitlementEndsAt ? ` · until ${fmtDate(c.entitlementEndsAt)}` : ""}` : c.entitlement === "care" ? "HomeSphere Care · priority support" : "None"} />
         <Row k="HomeSphere Care" v={c.careStatus === "active" ? `Active · renews ${renewalDays != null && renewalDays >= 0 ? `in ${renewalDays} days` : fmtDate(c.careRenewalDate)}` : c.careStatus} warn={renewalDays != null && renewalDays >= 0 && renewalDays <= 15} />
         <Row k="Products" v={c.products.map((p) => PRODUCT_LABELS[p] ?? p).join(", ") || "—"} />
-        <Row k="Last CSAT" v={c.lastCsat != null ? `${c.lastCsat}/10` : "—"} warn={c.lastCsat != null && c.lastCsat <= 6} />
+        <Row k="Last CSAT" v={c.lastCsat != null ? `${c.lastCsat}/5` : "—"} warn={c.lastCsat != null && c.lastCsat <= 3} />
         <Row k="Churn risk" v={`${c.churnScore}/100`} warn={c.churnScore >= 50} />
         <Row k="Account owner" v={owner[0]?.name ?? "—"} />
         <div className="mt-2 rounded-lg bg-canvas p-2.5 text-xs">

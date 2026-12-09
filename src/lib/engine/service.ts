@@ -1,6 +1,6 @@
 import { db, schema } from "@/db";
 import { and, desc, eq, gte, inArray, ne, sql } from "drizzle-orm";
-import { Ctx, ContactGuard, DAY, inr, isEnabled, loadContactGuard, logActivity, notify, once, recordRun, requestApproval, sendMessage, flushBatch } from "../core";
+import { Ctx, ContactGuard, DAY, inr, isEnabled, loadContactGuard, logActivity, notify, once, recordRun, requestApproval, resetPolicyCache, sendMessage, flushBatch } from "../core";
 import { analyseSentiment, chatbotReply } from "../ai";
 import {
   AgentInfo,
@@ -15,6 +15,9 @@ import {
 } from "./scoring";
 import { createEnquiry } from "./marketing";
 import type { HandoverPack } from "@/db/schema";
+import { healthInputFrom, healthScore } from "./shared/health";
+import { billingFresh, writeHealth } from "./shared/dataSources";
+import { levelFor, logPriority } from "./shared/priority";
 
 /** Service agents with their current open-ticket load (2 queries). */
 export async function agentsWithLoad(): Promise<AgentInfo[]> {
@@ -225,6 +228,21 @@ async function evaluateRisk(ctx: Ctx, ticketId: number, complaints30: number) {
       .from(schema.deals)
       .where(and(eq(schema.deals.customerId, c.id), inArray(schema.deals.stage, ["contact", "needs", "site_visit", "proposal", "negotiation"])));
     const renewalSoon = c.careStatus === "active" && c.careRenewalDate && c.careRenewalDate.getTime() - ctx.now.getTime() <= 30 * DAY;
+    // Part B: paused opportunities are marked, and the priority resolver records why service wins.
+    if (openDeals.length) await db.update(schema.deals).set({ holdStatus: "on hold – service" }).where(inArray(schema.deals.id, openDeals.map((d) => d.id)));
+    resetPolicyCache();
+    // Renewal due during a hold: cover is extended by 30 days so the customer is never without Care.
+    if (renewalSoon && c.careRenewalDate && (await once(`v4-care-extend-${c.id}-${c.careRenewalDate.getTime()}`))) {
+      await db.update(schema.customers).set({ careRenewalDate: new Date(c.careRenewalDate.getTime() + 30 * DAY) }).where(eq(schema.customers.id, c.id));
+      await logActivity(ctx, { customerId: c.id, team: "service", type: "care_extended", title: "Care cover auto-extended by 30 days during the service hold", detail: "Renewal reminders are held; the customer is never without cover.", automationKey: "V4" });
+    }
+    const security = ["security", "lock", "smart_lock", "camera"].some((k) => t.category.includes(k)) && t.priority === "P1";
+    await logPriority(ctx.now, c.id, [
+      { key: "V4", level: levelFor("V4", { securityCritical: security }), action: security ? "P1 security recovery + service hold" : "Service recovery + hold" },
+      ...(openDeals.length ? [{ key: "S5", level: "sales" as const, action: `${openDeals.length} open opportunity(ies)` }] : []),
+      { key: "M3", level: "marketing" as const, action: "Scheduled campaigns" },
+      ...(renewalSoon ? [{ key: "V5", level: "retention" as const, action: "Care renewal reminder" }] : []),
+    ]);
     await sendMessage(ctx, {
       customerId: c.id,
       channel: "email",
@@ -293,7 +311,7 @@ export async function resolveTicket(ctx: Ctx, ticketId: number, csat: number | n
   if (!t) throw new Error("Ticket not found");
   await db.update(schema.tickets).set({ status: "resolved", resolvedAt: ctx.now }).where(eq(schema.tickets.id, ticketId));
   if (csat != null) await db.update(schema.customers).set({ lastCsat: csat }).where(eq(schema.customers.id, t.customerId));
-  await logActivity(ctx, { customerId: t.customerId, team: "service", type: "resolved", title: `Ticket #${ticketId} resolved by ${by}`, detail: `${note}${csat != null ? ` · CSAT ${csat}/10` : ""}` });
+  await logActivity(ctx, { customerId: t.customerId, team: "service", type: "resolved", title: `Ticket #${ticketId} resolved by ${by}`, detail: `${note}${csat != null ? ` · CSAT ${csat}/5` : ""}` });
 
   const [c] = await db.select().from(schema.customers).where(eq(schema.customers.id, t.customerId));
   const stillOpen = await db
@@ -304,12 +322,14 @@ export async function resolveTicket(ctx: Ctx, ticketId: number, csat: number | n
 
   if (c.serviceHold && openRisk.length === 0 && ctx.mode === "onesphere") {
     await db.update(schema.customers).set({ serviceHold: false, serviceHoldReason: null }).where(eq(schema.customers.id, c.id));
+    await db.update(schema.deals).set({ holdStatus: null }).where(eq(schema.deals.customerId, c.id));
+    resetPolicyCache();
     await logActivity(ctx, { customerId: c.id, team: "service", type: "hold_lifted", title: "Service hold lifted — complaint resolved", automationKey: "V4" });
     await recordRun(ctx, {
       key: "V4",
       customerId: c.id,
       trigger: `Ticket #${ticketId} resolved`,
-      conditions: [{ label: "No open complaints / escalations", passed: true }, { label: "CSAT collected", passed: csat != null, value: csat != null ? `${csat}/10` : "—" }],
+      conditions: [{ label: "No open complaints / escalations", passed: true }, { label: "CSAT collected", passed: csat != null, value: csat != null ? `${csat}/5` : "—" }],
       actions: ["Service hold lifted", "Marketing & Sales outreach resumed"],
       outcome: "executed",
     });
@@ -468,6 +488,11 @@ export async function serviceDaily(ctx: Ctx) {
 
   let atRisk = 0;
   let offers = 0;
+  const healthRows: { id: number; score: number; reasons: string[]; stale: boolean; changed: boolean }[] = [];
+  const billing = ctx.mode === "onesphere" ? await billingFresh(ctx.now) : { fresh: true, ageH: 0, at: null };
+  if (!billing.fresh && (await once(`billing-stale-${Math.floor(ctx.now.getTime() / DAY)}`))) {
+    await notify(ctx, { team: "manager", title: "Billing data is stale — renewals paused", body: `The last billing batch is ${Number.isFinite(billing.ageH) ? `${Math.round(billing.ageH)} h` : "missing"} old (limit 24 h). Care renewal reminders are paused until it arrives.`, severity: "critical", link: "/part-b/data-flow" });
+  }
   const guard: ContactGuard = ctx.mode === "onesphere" && (await isEnabled("V5")) ? await loadContactGuard(ctx) : () => ({ defer: false, reason: "" });
   for (const c of customers) {
     const ct = tickets.filter((t) => t.customerId === c.id);
@@ -506,6 +531,13 @@ export async function serviceDaily(ctx: Ctx) {
     if (ch.score !== c.churnScore) {
       await db.update(schema.customers).set({ churnScore: ch.score, churnReasons: ch.reasons }).where(eq(schema.customers.id, c.id));
     }
+    // Shared health engine (Part B): 0–100 with reasons; telemetry silent > 7 days → stale.
+    const h = healthScore(healthInputFrom(c, ct, devices.filter((d) => d.customerId === c.id), ctx.now), ctx.now);
+    healthRows.push({ id: c.id, score: h.score, reasons: h.reasons, stale: h.stale, changed: h.score !== c.health || h.stale !== c.healthStale });
+    if (h.stale && (await once(`stale-checkin-${c.id}-${Math.floor(ctx.now.getTime() / (7 * DAY))}`))) {
+      await logActivity(ctx, { customerId: c.id, team: "service", type: "task", title: "Check-in task: devices silent for more than 7 days", detail: "Health marked stale — no automated offers until telemetry is back. Call to check the system is still installed and online.", automationKey: "V5" });
+      await notify(ctx, { team: "service", title: `Check-in: ${c.name}`, body: "Telemetry silent > 7 days — health is stale, offers paused.", severity: "warning", link: `/customers/${c.id}` });
+    }
     if (ch.level === "high") {
       atRisk++;
       if (await once(`v5-churn-${c.id}-${Math.floor(ctx.now.getTime() / (30 * DAY))}`)) {
@@ -542,8 +574,11 @@ export async function serviceDaily(ctx: Ctx) {
       }
     }
 
-    // Renewal — held during complaints
-    if (c.careStatus === "active" && renewalDays != null && renewalDays >= 0 && renewalDays <= 15) {
+    // Renewal — held during complaints; paused while billing data is stale (> 24 h)
+    if (c.careStatus === "active" && renewalDays != null && renewalDays >= 0 && renewalDays <= 15 && !billing.fresh) {
+      if (await once(`v5-renew-billing-${c.id}-${Math.floor(ctx.now.getTime() / DAY)}`))
+        await recordRun(ctx, { key: "V5", customerId: c.id, trigger: "Renewal due", conditions: [{ label: "Billing data fresh (≤ 24 h)", passed: false, value: Number.isFinite(billing.ageH) ? `${Math.round(billing.ageH)} h old` : "missing" }], actions: ["Renewal reminder paused — admin alerted"], outcome: "suppressed" });
+    } else if (c.careStatus === "active" && renewalDays != null && renewalDays >= 0 && renewalDays <= 15) {
       if (c.serviceHold || open.some((t) => t.isComplaint)) {
         if (await once(`v5-renew-held-${c.id}-${c.careRenewalDate!.getTime()}`)) {
           await sendMessage(ctx, { customerId: c.id, channel: "email", subject: "HomeSphere Care renewal", body: "Renewal reminder", automationKey: "V5", suppressedReason: "Renewal held — open complaint / service hold" });
@@ -580,6 +615,8 @@ export async function serviceDaily(ctx: Ctx) {
       lastCsat: c.lastCsat,
       lastOfferAt: lastOfferMap.get(c.id) ?? null,
       churnLevel: ch.level,
+      health: h.score,
+      healthStale: h.stale,
     };
     const offer = growthOpportunity(g, ctx.now);
     if (!offer) continue;
@@ -633,6 +670,8 @@ export async function serviceDaily(ctx: Ctx) {
       outcome: vip ? "pending_approval" : "executed",
     });
   }
+
+  await writeHealth(ctx.now, healthRows);
 
   // V3 — 24 h reminders
   if (ctx.mode === "onesphere" && (await isEnabled("V3"))) {
