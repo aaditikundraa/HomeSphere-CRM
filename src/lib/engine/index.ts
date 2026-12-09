@@ -112,7 +112,7 @@ export async function decideApproval(ctx: Ctx, approvalId: number, approve: bool
       break;
     case "partner_reward":
       if (approve && cid)
-        await sendMessage(ctx, { customerId: cid, channel: "whatsapp", body: "Thank you for recommending HomeSphere! Your reward has been credited.", automationKey: "M4", sentBy: by });
+        await sendMessage(ctx, { customerId: cid, channel: "whatsapp", body: "Thank you for recommending HomeSphere! Your reward has been credited.", automationKey: "MP", sentBy: by });
       break;
   }
   if (cid)

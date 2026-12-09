@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { CATALOG_BY_KEY, TEAM_META } from "@/lib/engine/catalog";
+import { DEF_BY_KEY, TEAM_META } from "@/lib/engine/catalog";
 
 export function cx(...c: (string | false | null | undefined)[]) {
   return c.filter(Boolean).join(" ");
@@ -89,9 +89,15 @@ export function Chip({ children, tone = "slate" }: { children: React.ReactNode; 
 
 export function AutomationTag({ k }: { k: string | null | undefined }) {
   if (!k) return null;
-  const a = CATALOG_BY_KEY[k];
+  const a = DEF_BY_KEY[k];
   if (!a) return null;
   const meta = TEAM_META[a.team];
+  if (a.code === "Extra")
+    return (
+      <span className="chip" style={{ background: meta.soft, color: meta.color }} title={`${a.name} (extra, not one of the 15)`}>
+        ★ Partner programme
+      </span>
+    );
   return (
     <Link href={`/automations/${k}`} className="chip hover:opacity-80" style={{ background: meta.soft, color: meta.color }} title={a.name}>
       ⚡ {k}

@@ -112,7 +112,7 @@ export default async function SalesHub({ searchParams }: { searchParams: Promise
       </Card>
 
       <div className="mt-6 grid gap-6 xl:grid-cols-2">
-        <Card title="New MQLs to accept" subtitle="From Marketing with context and SLA — accept, or reject with a reason" actions={<AutomationTag k="M5" />}>
+        <Card title="New MQLs to accept" subtitle="From Marketing with context and SLA — accept, or reject with a reason" actions={<AutomationTag k="M4" />}>
           {mqlLeads.length ? (
             <ul className="divide-y divide-line">
               {mqlLeads.map((l) => {

@@ -54,7 +54,7 @@ export const SCENARIOS: Scenario[] = [
     team: "marketing",
     title: "Guide download vs ₹2 lakh consultation",
     brief: "§3 — every lead is treated similarly",
-    automations: ["M1", "M2", "M5", "S1"],
+    automations: ["M1", "M2", "M4", "S1"],
     run: async (ctx) => {
       const n = uniq();
       await createEnquiry(ctx, { name: "Rahul Khanna", email: `rahul.khanna.${n}@example.com`, phone: `+91900${n}1`, city: "Delhi NCR", segment: "A", propertyType: "Apartment", homeOwner: false, source: "Instagram / Facebook", enquiry: "guide_download", productInterest: "camera", budget: null });
@@ -68,7 +68,7 @@ export const SCENARIOS: Scenario[] = [
     team: "marketing",
     title: "Visitor keeps viewing smart-lock pages",
     brief: "§4 — smart-lock visitor still gets camera ads",
-    automations: ["M1", "M2", "M5"],
+    automations: ["M1", "M2", "M4"],
     run: async (ctx) => {
       const n = uniq();
       const r = await createEnquiry(ctx, { name: "Kunal Arora", email: `kunal.arora.${n}@example.com`, phone: `+91901${n}`, city: "Mumbai", segment: "B", propertyType: "Apartment", homeOwner: true, source: "Instagram / Facebook", enquiry: "ad_click", productInterest: "camera", budget: null });
@@ -95,7 +95,7 @@ export const SCENARIOS: Scenario[] = [
     team: "marketing",
     title: "Architect refers a ₹2.5 lakh villa project",
     brief: "§3 — architects & interior designers",
-    automations: ["M4", "M1", "M5", "S1"],
+    automations: ["MP", "M1", "M4", "S1"],
     run: async (ctx) => {
       const n = uniq();
       const r = await createEnquiry(ctx, { name: "Rhea Kapoor", email: `rhea.kapoor.${n}@example.com`, phone: `+91902${n}`, city: "Delhi NCR", segment: "C", propertyType: "Independent villa", homeOwner: true, source: "Architect / interior designer", enquiry: "partner_referral", productInterest: "whole_home", budget: 250000, partnerName: "Studio Anagram Architects" });
@@ -107,7 +107,7 @@ export const SCENARIOS: Scenario[] = [
     team: "marketing",
     title: "Lead captured at a housing-society event",
     brief: "§3 — exhibitions and society events",
-    automations: ["M4", "M1"],
+    automations: ["MP", "M1"],
     run: async (ctx) => {
       const n = uniq();
       const r = await createEnquiry(ctx, { name: "Manoj Tiwari", email: `manoj.tiwari.${n}@example.com`, phone: `+91903${n}`, city: "Pune", segment: "B", propertyType: "Apartment", homeOwner: true, source: "Exhibition / society event", enquiry: "event_scan", productInterest: "doorbell", budget: 35000 });
@@ -130,7 +130,7 @@ export const SCENARIOS: Scenario[] = [
     team: "sales",
     title: "₹3 lakh small-business security enquiry",
     brief: "§6 — ₹3 L deal to the next available rep",
-    automations: ["M1", "M5", "S1", "S5"],
+    automations: ["M1", "M4", "S1", "S5"],
     run: async (ctx) => {
       const n = uniq();
       const r = await createEnquiry(ctx, { name: "Nitin Arora", businessName: "Café Mocha (3 outlets)", email: `nitin.arora.${n}@example.com`, phone: `+91904${n}`, city: "Bengaluru", segment: "D", propertyType: "Restaurant", homeOwner: false, source: "Business prospect list", enquiry: "business_quote", productInterest: "business_security", budget: 300000 });
@@ -229,7 +229,7 @@ export const SCENARIOS: Scenario[] = [
     team: "cross",
     title: "Resolve Sumidha's complaint (CSAT 9)",
     brief: "§1 — recovery, then renewal",
-    automations: ["V4", "V5", "M4"],
+    automations: ["V4", "V5", "MP"],
     run: async (ctx) => {
       const c = await customerByName("Sumidha Kapoor");
       const open = await db.select().from(schema.tickets).where(and(eq(schema.tickets.customerId, c.id)));
@@ -256,7 +256,7 @@ export const SCENARIOS: Scenario[] = [
     team: "marketing",
     title: "Happy customer (CSAT 10) refers a friend",
     brief: "§1 — satisfied customer refers a friend",
-    automations: ["M4", "M1", "S1"],
+    automations: ["MP", "M1", "S1"],
     run: async (ctx) => {
       const c = await customerByName("Neha Joshi");
       const t = await createTicket(ctx, { customerId: c.id, channel: "App", category: "cloud_storage", subject: "How long are recordings stored?", description: "Quick question about cloud storage." });
@@ -350,7 +350,7 @@ export const SCENARIOS: Scenario[] = [
     team: "service",
     title: "Customer answers the survey with CSAT 4 / NPS 3 (detractor)",
     brief: "§5 — satisfaction loop",
-    automations: ["V4", "V5", "M4"],
+    automations: ["V4", "V5", "MP"],
     run: async (ctx) => {
       const c = await customerByName("Amit Shah");
       const route = await answerSurvey(ctx, { customerId: c.id, csat: 4, nps: 3 }, "Demo");

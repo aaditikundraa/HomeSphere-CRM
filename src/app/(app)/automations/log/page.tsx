@@ -3,7 +3,7 @@ import { desc, eq, inArray } from "drizzle-orm";
 import { db, schema } from "@/db";
 import { requireSession } from "@/lib/auth";
 import { getCtx } from "@/lib/core";
-import { CATALOG, CATALOG_BY_KEY } from "@/lib/engine/catalog";
+import { CATALOG, DEF_BY_KEY } from "@/lib/engine/catalog";
 import { AutomationTag, Card, Chip, PageHeader, fmtDate } from "@/components/ui";
 
 export default async function Log({ searchParams }: { searchParams: Promise<{ k?: string }> }) {
@@ -34,7 +34,7 @@ export default async function Log({ searchParams }: { searchParams: Promise<{ k?
             <li key={r.id} className="px-5 py-3">
               <div className="flex flex-wrap items-center gap-2 text-sm">
                 <AutomationTag k={r.automationKey} />
-                <span className="font-semibold">{CATALOG_BY_KEY[r.automationKey]?.name}</span>
+                <span className="font-semibold">{DEF_BY_KEY[r.automationKey]?.name}</span>
                 <span className="text-muted">· {r.triggerEvent}</span>
                 {r.customerId && <Link href={`/customers/${r.customerId}`} className="text-brand-indigo hover:underline">{cmap.get(r.customerId)?.businessName ?? cmap.get(r.customerId)?.name}</Link>}
                 <Chip tone={r.outcome === "suppressed" ? "amber" : r.outcome === "pending_approval" ? "violet" : r.outcome === "skipped" ? "slate" : "green"}>{r.outcome.replace("_", " ")}</Chip>

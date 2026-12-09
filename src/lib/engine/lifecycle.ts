@@ -1,6 +1,6 @@
 /**
  * Customer lifecycle after the sale: onboarding (V3), live churn inputs and win-back (V5),
- * the satisfaction loop (V4 → M4), preventive maintenance (V3) and proactive battery care (V1).
+ * the satisfaction loop (V4 → partner programme), preventive maintenance (V3) and proactive battery care (V1).
  * Every decision is recorded with recordRun / logActivity / requestApproval, and legacy mode
  * records what would have happened before One HomeSphere.
  */
@@ -117,7 +117,7 @@ export async function completeAppointment(ctx: Ctx, appointmentId: number, by: s
   });
 }
 
-/* ───────── V4 → M4 — satisfaction loop ───────── */
+/* ───────── V4 → partner programme — satisfaction loop ───────── */
 
 /** Sent automatically when a ticket is resolved without a manual CSAT. */
 export async function sendSurvey(ctx: Ctx, ticketId: number) {
@@ -172,22 +172,22 @@ export async function routeSurvey(ctx: Ctx, customerId: number, csat: number | n
     const openComplaint = open.some((t) => t.isComplaint || t.status === "escalated");
     const reviewOk = !c.lastReviewAskAt || ctx.now.getTime() - c.lastReviewAskAt.getTime() >= 90 * DAY;
     const actions: string[] = [];
-    if (!openComplaint && (await isEnabled("M4")) && (await once(`m4-ref-ask-${c.id}`))) {
+    if (!openComplaint && (await isEnabled("MP")) && (await once(`m4-ref-ask-${c.id}`))) {
       await sendMessage(ctx, {
         customerId,
         channel: "whatsapp",
         body: `Thank you for the ${csat}/10, ${first(c)}! If a friend or neighbour is thinking about home security, share your referral link — they get ₹2,000 off and you get ₹2,000 credit when they install: homesphere.in/r/${c.id}`,
-        automationKey: "M4",
+        automationKey: "MP",
       });
       actions.push("Referral invitation sent");
     }
     if (!openComplaint && reviewOk) {
-      await sendMessage(ctx, { customerId, channel: "email", subject: "Would you share your experience?", body: `We're so glad things are working well. If you have a minute, a Google review helps other families find HomeSphere: g.page/homesphere/review`, automationKey: "M4" });
+      await sendMessage(ctx, { customerId, channel: "email", subject: "Would you share your experience?", body: `We're so glad things are working well. If you have a minute, a Google review helps other families find HomeSphere: g.page/homesphere/review`, automationKey: "MP" });
       await db.update(schema.customers).set({ lastReviewAskAt: ctx.now }).where(eq(schema.customers.id, customerId));
       actions.push("Google review requested");
     }
     await recordRun(ctx, {
-      key: "M4",
+      key: "MP",
       customerId,
       trigger: "Survey answered",
       conditions: [

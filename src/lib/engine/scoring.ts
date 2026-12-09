@@ -587,7 +587,7 @@ export function societyQuote(flats: number, perFlat: number) {
   return { gross, discountPct, net: Math.round(gross * (1 - discountPct / 100)), needsApproval: false };
 }
 
-/* ── S1 / M5 — first-contact SLA (speed to lead) ── */
+/* ── S1 / M4 — first-contact SLA (speed to lead) ── */
 export function firstContactSlaHours(lead: { handoffPriority?: string | null; isExistingCustomer?: boolean }) {
   if (lead.isExistingCustomer) return 4;
   if (lead.handoffPriority?.startsWith("Hot")) return 2;

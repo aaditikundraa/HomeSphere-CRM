@@ -110,7 +110,7 @@ async function loadLead(leadId: number) {
   return { lead, customer, events };
 }
 
-/** M1 + M2 + M4: score the lead and decide where it goes. */
+/** M1 + M2 + partner programme: score the lead and decide where it goes. */
 export async function processLead(ctx: Ctx, leadId: number, trigger: string) {
   const { lead, customer, events } = await loadLead(leadId);
   if (["accepted", "converted", "rejected"].includes(lead.stage)) return;
@@ -171,21 +171,21 @@ export async function processLead(ctx: Ctx, leadId: number, trigger: string) {
     actions: [
       `Lead scored ${s.total}/100`,
       ...s.reasons.slice(0, 6),
-      band === "mql" ? "Qualified as MQL → handoff (M5)" : band === "borderline" ? "Borderline → marketer review" : "Enrolled in nurture (M2)",
+      band === "mql" ? "Qualified as MQL → hand-off (M4)" : band === "borderline" ? "Borderline → marketer review" : "Enrolled in nurture (M2)",
     ],
     humanStep: band === "borderline" ? "Marketer decides: qualify or nurture" : null,
     outcome: band === "borderline" ? "pending_approval" : "executed",
   });
 
-  // M4 — trusted sources
-  if (FAST_TRACK_SOURCES.includes(lead.source) && (await isEnabled("M4")) && (await once(`m4-intake-${leadId}`))) {
+  // Partner programme (unnumbered extra) — trusted sources
+  if (FAST_TRACK_SOURCES.includes(lead.source) && (await isEnabled("MP")) && (await once(`mp-intake-${leadId}`))) {
     const actions: string[] = ["Fast-track flag (+20 score)"];
     if (lead.source === "Exhibition / society event") {
       await sendMessage(ctx, {
         customerId: customer.id,
         channel: "whatsapp",
         body: `Hi ${customer.name.split(" ")[0]}, thanks for visiting the HomeSphere stall today! Here's the ${PRODUCT_LABELS[interest] ?? "product"} brochure you asked for. Want a free home security check? Reply YES.`,
-        automationKey: "M4",
+        automationKey: "MP",
       });
       actions.push("Same-day thank-you with brochure");
     }
@@ -197,13 +197,13 @@ export async function processLead(ctx: Ctx, leadId: number, trigger: string) {
           customerId: ref.id,
           channel: "whatsapp",
           body: `Thank you for referring ${customer.name} to HomeSphere! We've reached out to them personally. You'll receive your referral reward when their installation is complete.`,
-          automationKey: "M4",
+          automationKey: "MP",
         });
         actions.push(`Thank-you sent to referrer ${ref.name}`);
       }
     }
     await recordRun(ctx, {
-      key: "M4",
+      key: "MP",
       customerId: customer.id,
       trigger: `Lead from ${lead.source}`,
       conditions: [{ label: "Trusted source", passed: true, value: lead.source }],
@@ -289,7 +289,7 @@ export async function trackBehaviour(ctx: Ctx, customerId: number, type: string,
   for (const l of open) await processLead(ctx, l.id, `Behaviour: ${type} × ${times} (${detail})`);
 }
 
-/** M5 — ranked, context-rich handoff to Sales. */
+/** M4 — ranked hand-off with priority tier, SLA and context pack to Sales. */
 export async function handoffMql(ctx: Ctx, leadId: number) {
   const { lead, customer, events } = await loadLead(leadId);
   if (lead.stage === "accepted" || lead.stage === "converted") return;
@@ -300,9 +300,9 @@ export async function handoffMql(ctx: Ctx, leadId: number) {
     .update(schema.leads)
     .set({ stage: "mql", handoffPriority: hot ? "Hot · call within 2 h" : "Warm · call within 24 h", handoffSummary: summary })
     .where(eq(schema.leads.id, leadId));
-  if (await isEnabled("M5")) {
+  if (await isEnabled("M4")) {
     await recordRun(ctx, {
-      key: "M5",
+      key: "M4",
       customerId: customer.id,
       trigger: "Lead qualified as MQL",
       conditions: [
@@ -320,7 +320,7 @@ export async function handoffMql(ctx: Ctx, leadId: number) {
     type: "mql",
     title: `Qualified as MQL (score ${lead.score}) — ${hot ? "Hot" : "Warm"}`,
     detail: summary,
-    automationKey: "M5",
+    automationKey: "M4",
   });
   await allocateLead(ctx, leadId);
 }
@@ -328,7 +328,8 @@ export async function handoffMql(ctx: Ctx, leadId: number) {
 /** M5 feedback loop — Sales rejects an MQL with a reason. */
 export async function rejectLead(ctx: Ctx, leadId: number, reason: string, by: string) {
   const { lead, customer } = await loadLead(leadId);
-  await db.update(schema.leads).set({ stage: "rejected", rejectReason: reason }).where(eq(schema.leads.id, leadId));
+  // Loop L1: a rejected MQL keeps its reason and goes back to a nurture track (the contact policy still applies).
+  await db.update(schema.leads).set({ stage: "rejected", rejectReason: reason, nurtureTrack: lead.nurtureTrack ?? "Recycled after Sales feedback" }).where(eq(schema.leads.id, leadId));
   const openDeals = await db
     .select()
     .from(schema.deals)
@@ -346,7 +347,7 @@ export async function rejectLead(ctx: Ctx, leadId: number, reason: string, by: s
     customerId: customer.id,
     trigger: "Sales rejected an MQL",
     conditions: [{ label: "Reason provided", passed: true, value: reason }],
-    actions: ["Lead returned to Marketing with reason", "Reason added to the scoring feedback report"],
+    actions: ["Lead returned to Marketing with reason", "Back to a nurture track (loop L1)", "Reason added to the scoring feedback report"],
     humanStep: `Rejected by ${by}`,
     outcome: "executed",
   });

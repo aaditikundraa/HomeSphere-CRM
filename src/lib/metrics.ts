@@ -87,7 +87,7 @@ export async function computeRaw(mode: Mode, now?: Date): Promise<RawMetrics> {
   const repMap = new Map(reps.map((r) => [r.id, r]));
   const cMap = new Map(customers.map((c) => [c.id, c]));
 
-  // M1 / M5
+  // M1 / M4 / M5
   const leadIdsWithDeal = new Set(md.map((d) => d.leadId).filter(Boolean) as number[]);
   const sentToSales = leads.filter((l) => leadIdsWithDeal.has(l.id)).length;
   const rejectedBySales = leads.filter((l) => leadIdsWithDeal.has(l.id) && l.stage === "rejected").length;
@@ -244,9 +244,9 @@ export function sections(L: RawMetrics, O: RawMetrics): MetricSection[] {
   const reasons = [...new Set([...Object.keys(L.suppressedByReason), ...Object.keys(O.suppressedByReason)])];
   return [
     {
-      key: "M1/M5",
+      key: "M1/M4/M5",
       title: "Lead qualification & hand-off",
-      automations: ["M1", "M5"],
+      automations: ["M1", "M4", "M5"],
       rows: [
         row("Share of leads sent to Sales (MQL rate)", pct(L.sentToSales, L.leads), pct(O.sentToSales, O.leads), undefined, pv(L.sentToSales, L.leads), pv(O.sentToSales, O.leads), "Legacy sends every enquiry, unqualified"),
         row("MQL acceptance rate (not rejected by Sales)", pct(L.sentToSales - L.rejectedBySales, L.sentToSales), pct(O.sentToSales - O.rejectedBySales, O.sentToSales), "higher", pv(L.sentToSales - L.rejectedBySales, L.sentToSales), pv(O.sentToSales - O.rejectedBySales, O.sentToSales)),

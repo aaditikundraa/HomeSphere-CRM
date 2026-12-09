@@ -197,7 +197,7 @@ export default async function MarketingHub({ searchParams }: { searchParams: Pro
             </tbody>
           </table>
         </Card>
-        <Card title="Partners, events & referrals" subtitle="Fast-tracked trusted sources" actions={<AutomationTag k="M4" />}>
+        <Card title="Partners, events & referrals" subtitle="Fast-tracked trusted sources" actions={<AutomationTag k="MP" />}>
           <ul className="divide-y divide-line">
             {partners.map((l) => (
               <li key={l.id} className="flex items-center justify-between px-5 py-2.5 text-sm">

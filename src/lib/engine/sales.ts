@@ -323,9 +323,9 @@ async function onWon(ctx: Ctx, dealId: number, by = "Sales") {
 
   if (ctx.mode === "onesphere") {
     await scheduleInstallation(ctx, c.id, dealId, await buildHandover(dealId, by));
-    if (lead?.partnerName && (await isEnabled("M4"))) {
+    if (lead?.partnerName && (await isEnabled("MP"))) {
       await requestApproval(ctx, {
-        key: "M4",
+        key: "MP",
         customerId: c.id,
         team: "marketing",
         kind: "partner_reward",
@@ -335,11 +335,11 @@ async function onWon(ctx: Ctx, dealId: number, by = "Sales") {
         recommendation: `Approve 5% partner commission (${inr(Math.round(d.value * 0.05))}) and send a thank-you update.`,
       });
     }
-    if (c.referredById && (await isEnabled("M4"))) {
+    if (c.referredById && (await isEnabled("MP"))) {
       await db.update(schema.customers).set({ referralsCount: sql`${schema.customers.referralsCount} + 1` }).where(eq(schema.customers.id, c.referredById));
       const [ref] = await db.select().from(schema.customers).where(eq(schema.customers.id, c.referredById));
       await requestApproval(ctx, {
-        key: "M4",
+        key: "MP",
         customerId: c.referredById,
         team: "marketing",
         kind: "partner_reward",
@@ -448,7 +448,7 @@ async function partnerUpdate(ctx: Ctx, dealId: number, what: string) {
     type: "partner_update",
     title: `Status update sent to partner ${lead.partnerName}`,
     detail: `Your client's project: ${what}.`,
-    automationKey: "M4",
+    automationKey: "MP",
   });
 }
 
