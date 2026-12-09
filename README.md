@@ -1,6 +1,6 @@
 # One HomeSphere CRM — class prototype
 
-An integrated Marketing · Sales · Service CRM for **HomeSphere** (fictional smart-home company from the CRM course brief). It implements **15 automations — 5 per sub-group** — each with a trigger, decision rules, automated actions, a human checkpoint, goal, data and success metrics. A **Before / One HomeSphere** switch replays any situation the old way for comparison.
+An integrated Marketing · Sales · Service CRM for **HomeSphere** (fictional smart-home company from the CRM course brief). It implements **15 automations — 5 per sub-group** — each with a trigger, decision rules, automated actions, a human checkpoint, goal, data and success metrics. The header switch has three tabs — **Before** (the initial problem statement), **Part 1 · One HomeSphere** (the 15 automations) and **Part 2 · Integrated** (the same automations running as one system on five shared engines) — so the class can see the problem, the first fix and the integrated system side by side.
 
 ## Demo accounts (password `HomeSphere@2026`)
 
@@ -15,7 +15,7 @@ Team members can also **register** and pick their sub-group. Everyone can *see* 
 
 ## What's inside
 
-- **Marketing hub**: lead scoring & MQL definition (M1), behaviour-based nurture (M2), campaigns with suppression and frequency caps (M3), partner/event/referral programme (M4), prioritised handoff and Sales feedback loop (M5)
+- **Marketing hub**: lead scoring & MQL definition (M1), behaviour-based nurture (M2), campaigns with suppression and frequency caps (M3), MQL hand-off to Sales with priority & SLA (M4), Sales feedback loop (M5); the partner/event/referral programme is an unnumbered extra
 - **Sales hub**: smart allocation (S1), site assessment & AI proposals with discount control (S2), follow-up cadence (S3), daily Top 5 & self-updating pipeline (S4), next-best action with override (S5)
 - **Service hub**: omnichannel priority queue + Customer 360 (V1), WhatsApp self-service bot (V2), installation reliability and missed-visit recovery (V3), risk escalation and cross-team service hold (V4), churn prediction and health-gated growth (V5)
 - **Customer 360** with the full relationship timeline, including messages the automations chose *not* to send
@@ -29,6 +29,18 @@ Team members can also **register** and pick their sub-group. Everyone can *see* 
 - **Service**: Care / AMC entitlements add +10 / +15 priority points, and AMC caps the SLA at 4 h. 10 service agents are assigned by skill, then load, with a "why this agent" explanation and reassignment. Escalation matrix (75% of SLA → agent, breach → L2 lead, 2× SLA → L3 manager approval) runs hourly; use **+2 hours** on the Demo page. Agent Assist on every ticket gives a suggested reply (AI, or a template without an API key), the 3 most similar resolved tickets and a knowledge-base article.
 - **Lifecycle**: onboarding after installation (day 3 / 7 / 30). An automatic CSAT/NPS survey on resolve routes detractors to a callback and promoters to referral and review asks. Care win-back runs only for healthy customers. Preventive visits: Care yearly, AMC quarterly. A low-battery smart lock gets a visit or advice, not a fault ticket. Live churn signals on Customer 360. A global contact guard defers S3 / S5 / V5 messages when another team contacted the customer today.
 - New scenarios: `society-bulk`, `pooja-onboarding`, `vivek-winback`, `low-battery`, `survey-detractor`, `ff-2h`, and the renamed "Brief §8 example: Sumidha's 4th complaint".
+
+### Part 2 · Integrated system
+Switch the header to **Part 2 · Integrated**. Five shared engines in `src/lib/engine/shared/` make the cross-team decisions that the 15 automations used to make separately:
+1. **Identity & Customer 360** (`identity.ts`): verified mobile (E.164) is the person key, every person gets an HS-ID, many emails per person. Same verified mobile → automatic merge (oldest HS-ID survives); email-only or name + city → merge review. Every merge is logged and can be undone.
+2. **Contact policy** (`contactPolicy.ts`): `canContact({ customerId, team, channel, purpose })` checks consent → service hold → single owner → weekly cap of 2 promotional → 48-hour duplicate. Blocked messages are logged with their reason.
+3. **Ownership & hand-off** (`ownership.ts`): one owner per customer; hand-offs carry priority, SLA and a context pack.
+4. **Health score & gate** (`health.ts`): 0–100 from V5 churn signals; offers, cross-sell and personalised campaigns need the gate (no open ticket or hold, CSAT ≥ 4/5, no offer in 14 days, health ≥ 60).
+5. **Priority resolver** (`priority.ts`): Safety → Service recovery → Retention → Sales → Marketing, with every decision logged.
+
+Stale data: telemetry silent > 7 days marks health stale (no offers, a check-in task); billing older than 24 h pauses renewals and alerts the admin. Field access is enforced on the server: Marketing never sees case notes or spend, Sales sees everything but case notes, Service and the manager see everything. Consent changes need "customer requested" plus a reason; score overrides need a reason; both are audited.
+
+Pages: `/before`, `/part-1`, `/part-b` (overview + live counts), `/part-b/journey`, `/part-b/customer-360` (view as Marketing / Sales / Service), `/part-b/data-flow`, `/part-b/merge-review`, `/part-b/scenarios` (Scenario A: identity merge → hand-off to Arjun; Scenario B: P1 lock → service hold → recovery, with a 14-day fast-forward). `/metrics` and `/coverage` have Part 2 sections. Scenario data lives in `src/lib/partb/fixtures.ts`.
 
 ## Deploy (free): Neon or Supabase + Vercel
 
@@ -75,7 +87,8 @@ npm install
 cp .env.example .env.local   # fill DATABASE_URL and AUTH_SECRET
 npm run db:setup             # migrate + seed
 npm run dev
-npm test                     # 165 tests: decision logic, every scenario in both modes, coverage links, before/after comparison, email settings
+npm test                     # 209 tests: decision logic, every scenario in both modes, Part 2 engines and Scenarios A/B, coverage links, email settings
+npm run build && npm run e2e -- --trace off   # Playwright: both Part 2 scenarios, Marketing masking, metrics
 ```
 
 ## Tech

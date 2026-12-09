@@ -3,5 +3,5 @@ import path from "node:path";
 
 export default defineConfig({
   resolve: { alias: { "@": path.resolve(__dirname, "src") } },
-  test: { testTimeout: 120_000, hookTimeout: 120_000, fileParallelism: false },
+  test: { exclude: ["e2e/**", "node_modules/**"], testTimeout: 120_000, hookTimeout: 120_000, fileParallelism: false },
 });

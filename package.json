@@ -8,6 +8,7 @@
     "start": "next start",
     "lint": "eslint src",
     "test": "vitest run",
+    "e2e": "playwright test",
     "db:setup": "tsx scripts/setup.ts",
     "db:reset": "tsx scripts/setup.ts --reset",
     "db:generate": "drizzle-kit generate"
@@ -31,6 +32,7 @@
   },
   "devDependencies": {
     "@eslint/eslintrc": "^3",
+    "@playwright/test": "^1.63.0",
     "@tailwindcss/postcss": "^4",
     "@types/bcryptjs": "^2.4.6",
     "@types/node": "^20",

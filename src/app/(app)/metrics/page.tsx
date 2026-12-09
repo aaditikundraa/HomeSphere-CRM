@@ -2,6 +2,7 @@ import { requireSession } from "@/lib/auth";
 import { liveMetrics, loadComparison, projections, sections, SCALE, type MetricRow, type RawMetrics } from "@/lib/metrics";
 import { AutomationTag, Card, Chip, PageHeader, Stat } from "@/components/ui";
 import { compareAction } from "../../actions";
+import { partBMetrics } from "@/lib/partb/metrics";
 
 function Delta({ r }: { r: MetricRow }) {
   if (!r.better || r.lv == null || r.ov == null || r.lv === r.ov) return null;
@@ -37,7 +38,7 @@ function Table({ L, O, left = "Before (legacy)", right = "After (One HomeSphere)
 
 export default async function MetricsPage() {
   await requireSession();
-  const [cmp, live] = await Promise.all([loadComparison(), liveMetrics()]);
+  const [cmp, live, pb] = await Promise.all([loadComparison(), liveMetrics(), partBMetrics()]);
   const proj = cmp ? projections(cmp.legacy, cmp.onesphere) : [];
 
   return (
@@ -81,6 +82,26 @@ export default async function MetricsPage() {
           <div className="px-5 py-6 text-sm text-muted">Press <b>Compare before vs after</b> to measure both modes on the same workload. It takes a few seconds and resets the demo data.</div>
         </Card>
       )}
+
+      <h2 className="mb-3 mt-10 text-lg font-semibold">Part 2 — the integrated system</h2>
+      <p className="mb-4 text-sm text-muted">Live from the CRM's records. Run Scenarios A and B (Part 2 → Scenarios) or approve a merge review to watch these move.</p>
+      <div className="mb-4 grid gap-4 sm:grid-cols-2 xl:grid-cols-4" data-testid="partb-metrics">
+        <Stat label="Duplicate rate before → after merge" value={`${(pb.dupRateBefore * 100).toFixed(1)}% → ${(pb.dupRateAfter * 100).toFixed(1)}%`} hint={`${pb.duplicatesBefore} duplicate records of ${pb.records} before · ${pb.duplicatesAfter} of ${pb.active} after (${pb.merged} merged)`} color="#2f7f7b" />
+        <Stat label="Messages blocked by the contact policy" value={pb.blockedTotal} hint="Not sent, each logged with its reason" color="#b91c1c" />
+        <Stat label="Hold / P1 response time" value={pb.holdResponse.avgMin == null ? "—" : `${pb.holdResponse.avgMin} min`} hint={pb.holdResponse.n ? `${pb.holdResponse.withinSla} of ${pb.holdResponse.n} answered within 15 min` : "No escalated ticket answered yet"} />
+        <Stat label="Health-gate pass rate" value={`${Math.round(pb.gate.rate * 100)}%`} hint={`${pb.gate.pass} of ${pb.gate.total} customers may receive offers now`} />
+      </div>
+      <Card className="mb-6" title="Messages blocked, by reason" accent="#b91c1c">
+        <ul className="divide-y divide-line">
+          {pb.blocked.map((b) => (
+            <li key={b.key} className="flex items-center gap-3 px-5 py-2 text-sm">
+              <span className="w-56">{b.label}</span>
+              <div className="h-2 flex-1 overflow-hidden rounded-full bg-canvas"><div className="h-full rounded-full bg-red-400" style={{ width: `${pb.blockedTotal ? (b.n / pb.blockedTotal) * 100 : 0}%` }} /></div>
+              <span className="w-10 text-right tabular-nums">{b.n}</span>
+            </li>
+          ))}
+        </ul>
+      </Card>
 
       <h2 className="mb-3 mt-10 text-lg font-semibold">Live — current data, split by mode</h2>
       <p className="mb-4 text-sm text-muted">Computed now from every record created in the app since the last reset (seeded history is excluded). Switch modes on the Demo page and run scenarios to watch these move.</p>
