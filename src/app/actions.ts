@@ -13,6 +13,8 @@ import { runScenario } from "@/lib/scenarios";
 import { resetAndSeed } from "@/lib/seed";
 import { CATALOG_BY_KEY } from "@/lib/engine/catalog";
 import { changeConsent, overrideScore } from "@/lib/engine/shared/audit";
+import { decideReview, undoMerge } from "@/lib/engine/shared/identity";
+import { setBillingPaused } from "@/lib/engine/shared/dataSources";
 import type { ContactChannel, Purpose } from "@/db/schema";
 import type { Stage } from "@/lib/engine/scoring";
 
@@ -592,6 +594,33 @@ export async function overrideScoreAction(form: FormData) {
     if (s.team === "service") throw new Error("Only Marketing, Sales or a manager can override a lead score.");
     await overrideScore(await getCtx(), { leadId: Number(form.get("leadId")), newScore: Number(form.get("score")), by: `${s.name} (${s.team})`, reason: String(form.get("reason") ?? "") });
     return "Score overridden — the reason is in the audit log.";
+  });
+}
+
+/* ───────── Part B: identity & data flow ───────── */
+export async function decideMergeReviewAction(form: FormData) {
+  await act(back(form, "/part-b/merge-review"), async () => {
+    const s = await requireTeam("manager");
+    const approve = form.get("decision") === "approve";
+    await decideReview(await getCtx(), Number(form.get("id")), approve, `${s.name} (CRM admin)`);
+    return approve ? "Merged into one HS-ID — the merge log has an Undo." : "Kept as two separate people.";
+  });
+}
+
+export async function undoMergeAction(form: FormData) {
+  await act(back(form, "/part-b/merge-review"), async () => {
+    const s = await requireTeam("manager");
+    await undoMerge(await getCtx(), Number(form.get("id")), `${s.name} (CRM admin)`);
+    return "Merge undone — the two profiles are separate again.";
+  });
+}
+
+export async function billingFeedAction(form: FormData) {
+  await act(back(form, "/part-b/data-flow"), async () => {
+    await requireTeam("manager");
+    const paused = form.get("paused") === "true";
+    await setBillingPaused(paused);
+    return paused ? "Billing feed paused — after 24 h without a batch, renewals pause and the admin is alerted." : "Billing feed resumed — it arrives with the next nightly batch.";
   });
 }
 
