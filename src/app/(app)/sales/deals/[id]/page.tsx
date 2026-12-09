@@ -251,7 +251,7 @@ export default async function DealPage({ params }: { params: Promise<{ id: strin
               {openTickets.length ? (
                 <ul className="space-y-2">
                   {openTickets.map((t) => (
-                    <li key={t.id}><Link href={`/service/tickets/${t.id}`} className="font-medium hover:text-brand-indigo">#{t.id} {t.subject}</Link> <Chip tone={t.status === "escalated" ? "red" : "slate"}>{t.priority} · {t.status}</Chip></li>
+                    <li key={t.id}><Link href={`/service/tickets/${t.id}`} className="font-medium hover:text-brand-indigo">#{t.id} {session.team === "marketing" ? "Service interaction 🔒" : t.subject}</Link> <Chip tone={t.status === "escalated" ? "red" : "slate"}>{t.priority} · {t.status}</Chip></li>
                   ))}
                 </ul>
               ) : (

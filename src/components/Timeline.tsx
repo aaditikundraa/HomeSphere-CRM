@@ -1,4 +1,6 @@
 import { desc, eq } from "drizzle-orm";
+import { getSession } from "@/lib/auth";
+import { activityView, roleOf } from "@/lib/engine/shared/access";
 import { NOT_SENT } from "@/lib/engine/shared/contactPolicy";
 import { db, schema } from "@/db";
 import { TEAM_META } from "@/lib/engine/catalog";
@@ -7,10 +9,13 @@ import { Mail, MessageCircle, Phone, Activity, Ban } from "lucide-react";
 import { customerRepliedAction } from "@/app/actions";
 
 export async function Timeline({ customerId, team, limit = 60, back }: { customerId: number; team?: string; limit?: number; back?: string }) {
-  const [acts, comms] = await Promise.all([
+  // Field access is enforced here, on the server: service case notes are masked for Marketing and Sales.
+  const role = roleOf((await getSession())?.team ?? "marketing");
+  const [rawActs, comms] = await Promise.all([
     db.select().from(schema.activities).where(eq(schema.activities.customerId, customerId)).orderBy(desc(schema.activities.createdAt), desc(schema.activities.id)).limit(limit),
     db.select().from(schema.communications).where(eq(schema.communications.customerId, customerId)).orderBy(desc(schema.communications.createdAt), desc(schema.communications.id)).limit(limit),
   ]);
+  const acts = rawActs.map((a) => activityView(a, role));
   type Item = { at: Date; id: string; kind: "act" | "comm"; a?: (typeof acts)[number]; c?: (typeof comms)[number] };
   const items: Item[] = [
     ...acts.filter((a) => !team || a.team === team).map((a) => ({ at: a.createdAt, id: `a${a.id}`, kind: "act" as const, a })),

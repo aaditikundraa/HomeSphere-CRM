@@ -74,7 +74,7 @@ export default async function ServiceHub() {
                         <div className="mt-0.5">{c && <SegmentBadge s={c.segment} short />}</div>
                       </td>
                       <td>
-                        <Link href={`/service/tickets/${t.id}`} className="font-medium hover:text-brand-teal-dark">{t.subject}</Link>
+                        <Link href={`/service/tickets/${t.id}`} className="font-medium hover:text-brand-teal-dark">{session.team === "marketing" ? "Service interaction 🔒" : t.subject}</Link>
                         <div className="mt-0.5 flex flex-wrap gap-1 text-xs text-muted">
                           {t.channel}
                           {t.source === "telemetry" && <Chip tone="blue">proactive</Chip>}

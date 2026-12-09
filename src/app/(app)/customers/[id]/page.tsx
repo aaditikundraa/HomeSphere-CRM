@@ -9,8 +9,9 @@ import { ENQUIRY_TYPES, PRODUCT_LABELS, STAGE_LABEL, type Stage } from "@/lib/en
 import { AutomationTag, Card, Chip, PageHeader, PriorityBadge, ScoreBar, SegmentBadge, fmtDate } from "@/components/ui";
 import { Timeline } from "@/components/Timeline";
 import { Customer360Panel } from "@/components/Customer360Panel";
-import { answerSurveyAction, behaviourAction, churnSignalAction, deviceOfflineAction, lowBatteryAction, newBranchAction, sendCustomerMessageAction, updateContactAction } from "../../../actions";
+import { answerSurveyAction, behaviourAction, churnSignalAction, deviceOfflineAction, lowBatteryAction, newBranchAction, sendCustomerMessageAction, updateContactAction, changeConsentAction, overrideScoreAction } from "../../../actions";
 import { AlertTriangle } from "lucide-react";
+import { MASK, canSeeServiceHistory, canSeeSpend, holdText, roleOf } from "@/lib/engine/shared/access";
 
 export default async function CustomerPage({ params }: { params: Promise<{ id: string }> }) {
   const session = await requireSession();
@@ -25,10 +26,16 @@ export default async function CustomerPage({ params }: { params: Promise<{ id: s
     db.select().from(schema.tickets).where(eq(schema.tickets.customerId, id)).orderBy(desc(schema.tickets.id)),
     db.select().from(schema.devices).where(eq(schema.devices.customerId, id)),
   ]);
+  const [consentRows, overrides] = await Promise.all([
+    db.select().from(schema.consents).where(eq(schema.consents.customerId, id)),
+    db.select().from(schema.scoreOverrides).where(eq(schema.scoreOverrides.customerId, id)).orderBy(desc(schema.scoreOverrides.id)).limit(5),
+  ]);
+  const consentOf = (ch: string, p: string) => consentRows.find((r) => r.channel === ch && r.purpose === p);
   const back = `/customers/${id}`;
   const demoAddress = /@(example\.com|example\.in|homesphere\.demo)$/i.test(c.email);
   const canMkt = session.team === "marketing" || session.team === "manager";
   const canSvc = session.team === "service" || session.team === "manager";
+  const role = roleOf(session.team);
 
   return (
     <div>
@@ -46,7 +53,7 @@ export default async function CustomerPage({ params }: { params: Promise<{ id: s
       {c.serviceHold && (
         <div className="mb-5 flex items-start gap-3 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-900">
           <AlertTriangle size={18} className="mt-0.5 shrink-0" />
-          <div><b>Service hold.</b> {c.serviceHoldReason}. Campaigns are suppressed, selling is paused and renewal reminders are held until this is resolved. <AutomationTag k="V4" /></div>
+          <div><b>Service hold.</b> {role === "service" || role === "manager" ? c.serviceHoldReason : holdText(role, true, c.serviceHoldReason).replace("Service hold ON — ", "")}. Campaigns are suppressed, selling is paused and renewal reminders are held until this is resolved. <AutomationTag k="V4" /></div>
         </div>
       )}
 
@@ -76,8 +83,33 @@ export default async function CustomerPage({ params }: { params: Promise<{ id: s
               <input name="name" className="input" defaultValue={c.name} required />
               <input name="email" type="email" className="input" defaultValue={c.email} required />
               <input name="phone" className="input" defaultValue={c.phone} required />
-              <label className="flex items-center gap-2 text-sm"><input type="checkbox" name="consent" defaultChecked={c.consentMarketing} /> Consents to marketing messages</label>
               <button className="btn-secondary w-full">Save</button>
+            </form>
+          </Card>
+
+          <Card title="Consent by channel × purpose" subtitle="Part B contact policy reads this. Changes only when the customer asks — who and why are recorded.">
+            <table className="w-full text-xs">
+              <thead><tr className="text-left text-muted"><th className="px-5 py-2">Channel</th><th>Service</th><th>Transactional</th><th>Promotional</th></tr></thead>
+              <tbody>
+                {(["whatsapp", "email", "sms", "call"] as const).map((ch) => (
+                  <tr key={ch} className="border-t border-line">
+                    <td className="px-5 py-1.5 font-medium capitalize">{ch}</td>
+                    {(["service", "transactional", "promotional"] as const).map((p) => {
+                      const r = consentOf(ch, p);
+                      return <td key={p} title={r ? `${r.reason} — ${r.changedBy}` : "No record"}>{r ? (r.granted ? "✓ yes" : "✗ no") : p === "promotional" ? <span className="text-muted">{c.consentMarketing ? "✓ (legacy)" : "— none"}</span> : <span className="text-muted">implied</span>}</td>;
+                    })}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            <form action={changeConsentAction} className="grid grid-cols-2 gap-2 border-t border-line px-5 py-3">
+              <input type="hidden" name="customerId" value={c.id} /><input type="hidden" name="back" value={back} />
+              <select name="channel" className="input py-1 text-xs" aria-label="Channel"><option value="whatsapp">WhatsApp</option><option value="email">Email</option><option value="sms">SMS</option><option value="call">Call</option></select>
+              <select name="purpose" className="input py-1 text-xs" aria-label="Purpose"><option value="promotional">Promotional</option><option value="transactional">Transactional</option><option value="service">Service</option></select>
+              <select name="granted" className="input py-1 text-xs" aria-label="Decision"><option value="yes">Grant</option><option value="no">Withdraw</option></select>
+              <label className="flex items-center gap-1.5 text-xs"><input type="checkbox" name="customerRequested" required /> Customer requested</label>
+              <input name="reason" className="input col-span-2 py-1 text-xs" placeholder="What the customer said, and where (required)" required minLength={5} />
+              <button className="btn-secondary btn-sm col-span-2">Record consent change</button>
             </form>
           </Card>
 
@@ -143,9 +175,23 @@ export default async function CustomerPage({ params }: { params: Promise<{ id: s
                     <div className="mt-1 text-xs text-muted">{l.source} · {ENQUIRY_TYPES[l.enquiry]?.label}</div>
                     <div className="mt-1.5"><ScoreBar value={l.score} color="#5C2F8C" /></div>
                     {l.nurtureTrack && l.stage === "nurture" && <div className="mt-1 text-xs">Track: <b>{l.nurtureTrack}</b></div>}
+                    {session.team !== "service" && l.stage !== "merged" && l.stage !== "converted" && (
+                      <form action={overrideScoreAction} className="mt-2 flex flex-wrap items-center gap-1.5">
+                        <input type="hidden" name="leadId" value={l.id} /><input type="hidden" name="back" value={back} />
+                        <input name="score" type="number" min={0} max={100} defaultValue={l.score} className="input w-20 py-1 text-xs" aria-label="New score" />
+                        <input name="reason" className="input min-w-40 flex-1 py-1 text-xs" placeholder="Reason for override (required, audited)" required minLength={5} />
+                        <button className="btn-secondary btn-sm">Override</button>
+                      </form>
+                    )}
                   </li>
                 ))}
               </ul>
+              {overrides.length > 0 && (
+                <div className="border-t border-line px-5 py-3 text-xs text-muted">
+                  <div className="mb-1 font-semibold text-ink">Score override audit</div>
+                  {overrides.map((o) => <div key={o.id}>{fmtDate(o.createdAt, true)} · {o.oldValue} → {o.newValue} · {o.changedBy} · “{o.reason}”</div>)}
+                </div>
+              )}
               {canMkt && leads.some((l) => l.stage === "nurture" || l.stage === "new") && (
                 <form action={behaviourAction} className="flex flex-wrap items-center gap-2 border-t border-line px-5 py-3">
                   <input type="hidden" name="customerId" value={c.id} /><input type="hidden" name="back" value={back} />
@@ -170,7 +216,7 @@ export default async function CustomerPage({ params }: { params: Promise<{ id: s
               {deals.map((d) => (
                 <li key={d.id} className="px-5 py-2.5 text-sm">
                   <Link href={`/sales/deals/${d.id}`} className="font-medium hover:text-brand-indigo">{d.title}</Link>
-                  <div className="text-xs text-muted">{STAGE_LABEL[d.stage as Stage]} · {inr(d.value)} · {d.probability}%</div>
+                  <div className="text-xs text-muted">{STAGE_LABEL[d.stage as Stage]} · {canSeeSpend(role) ? inr(d.value) : MASK} · {d.probability}%</div>
                 </li>
               ))}
               {!deals.length && <li className="px-5 py-4 text-sm text-muted">None.</li>}
@@ -186,13 +232,14 @@ export default async function CustomerPage({ params }: { params: Promise<{ id: s
 
           <Card title="Service tickets">
             <ul className="divide-y divide-line">
-              {tickets.slice(0, 10).map((t) => (
+              {!canSeeServiceHistory(role) && <li className="px-5 py-4 text-sm text-muted">{MASK} — Marketing sees only the hold flag (Part B field access).</li>}
+              {canSeeServiceHistory(role) && tickets.slice(0, 10).map((t) => (
                 <li key={t.id} className="flex items-center justify-between gap-2 px-5 py-2.5 text-sm">
                   <Link href={`/service/tickets/${t.id}`} className="hover:text-brand-teal-dark">#{t.id} {t.subject}</Link>
                   <div className="flex shrink-0 items-center gap-1"><PriorityBadge p={t.priority} /><Chip tone={t.status === "resolved" ? "green" : t.status === "escalated" ? "red" : "slate"}>{t.status.replace("_", " ")}</Chip></div>
                 </li>
               ))}
-              {!tickets.length && <li className="px-5 py-4 text-sm text-muted">None.</li>}
+              {canSeeServiceHistory(role) && !tickets.length && <li className="px-5 py-4 text-sm text-muted">None.</li>}
             </ul>
           </Card>
         </div>

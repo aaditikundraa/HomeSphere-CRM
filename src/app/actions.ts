@@ -12,6 +12,8 @@ import * as E from "@/lib/engine";
 import { runScenario } from "@/lib/scenarios";
 import { resetAndSeed } from "@/lib/seed";
 import { CATALOG_BY_KEY } from "@/lib/engine/catalog";
+import { changeConsent, overrideScore } from "@/lib/engine/shared/audit";
+import type { ContactChannel, Purpose } from "@/db/schema";
 import type { Stage } from "@/lib/engine/scoring";
 
 function back(form: FormData, fallback = "/") {
@@ -551,9 +553,35 @@ export async function updateContactAction(form: FormData) {
     if (!z.string().email().safeParse(email).success) throw new Error("Enter a valid email address.");
     await db
       .update(schema.customers)
-      .set({ name: String(form.get("name")).trim(), email, phone: String(form.get("phone")).trim(), consentMarketing: form.get("consent") === "on" })
+      .set({ name: String(form.get("name")).trim(), email, phone: String(form.get("phone")).trim() })
       .where(eq(schema.customers.id, Number(form.get("customerId"))));
     return "Contact details updated.";
+  });
+}
+
+/* ───────── Part B: audited changes ───────── */
+export async function changeConsentAction(form: FormData) {
+  await act(back(form), async () => {
+    const s = await requireSession();
+    await changeConsent(await getCtx(), {
+      customerId: Number(form.get("customerId")),
+      channel: String(form.get("channel")) as ContactChannel,
+      purpose: String(form.get("purpose")) as Purpose,
+      granted: form.get("granted") === "yes",
+      by: `${s.name} (${s.team})`,
+      reason: String(form.get("reason") ?? ""),
+      customerRequested: form.get("customerRequested") === "on",
+    });
+    return "Consent updated and audited.";
+  });
+}
+
+export async function overrideScoreAction(form: FormData) {
+  await act(back(form), async () => {
+    const s = await requireSession();
+    if (s.team === "service") throw new Error("Only Marketing, Sales or a manager can override a lead score.");
+    await overrideScore(await getCtx(), { leadId: Number(form.get("leadId")), newScore: Number(form.get("score")), by: `${s.name} (${s.team})`, reason: String(form.get("reason") ?? "") });
+    return "Score overridden — the reason is in the audit log.";
   });
 }
 

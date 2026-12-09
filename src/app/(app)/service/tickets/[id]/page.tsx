@@ -9,6 +9,7 @@ import { AutomationTag, Card, Chip, PageHeader, PriorityBadge, ReadOnlyBanner, f
 import { Customer360Panel } from "@/components/Customer360Panel";
 import { Timeline } from "@/components/Timeline";
 import { AgentAssist } from "@/components/AgentAssist";
+import { MASK, roleOf, ticketView } from "@/lib/engine/shared/access";
 import { answerSurveyAction, overridePriorityAction, reassignAgentAction, resolveTicketAction, startTicketAction } from "../../../../actions";
 
 function EscalationChip({ level }: { level: number }) {
@@ -20,8 +21,18 @@ export default async function TicketPage({ params }: { params: Promise<{ id: str
   const ctx = await getCtx();
   const id = Number((await params).id);
   if (!Number.isFinite(id)) notFound();
-  const [t] = await db.select().from(schema.tickets).where(eq(schema.tickets.id, id));
-  if (!t) notFound();
+  const [raw] = await db.select().from(schema.tickets).where(eq(schema.tickets.id, id));
+  if (!raw) notFound();
+  const role = roleOf(session.team);
+  if (role === "marketing") {
+    return (
+      <div>
+        <PageHeader team="service" title="Service case restricted" subtitle="Part B field access: Marketing sees identity, consent, engagement, scores, segment and the hold flag — never case notes." />
+        <Card title="Why you can't see this"><p className="px-5 py-4 text-sm text-muted">{MASK}. Open the customer record to see whether a service hold is active.</p></Card>
+      </div>
+    );
+  }
+  const t = ticketView(raw, role);
   const runs = await db
     .select()
     .from(schema.automationRuns)
