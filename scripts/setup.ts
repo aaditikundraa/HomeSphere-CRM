@@ -1,14 +1,15 @@
 /* Runs on every deploy: applies migrations, seeds demo data on an empty database. */
-import { migrate } from "drizzle-orm/node-postgres/migrator";
-import { db, pool } from "../src/db";
-import { resetAndSeed } from "../src/lib/seed";
-import { ensurePartB } from "../src/lib/partb/seed";
+// Modules that open the database are loaded only once DATABASE_URL is known to be set.
 
 async function main() {
   if (!process.env.DATABASE_URL) {
     console.warn("[setup] DATABASE_URL not set — skipping database setup.");
     return;
   }
+  const { migrate } = await import("drizzle-orm/node-postgres/migrator");
+  const { db, pool } = await import("../src/db");
+  const { resetAndSeed } = await import("../src/lib/seed");
+  const { ensurePartB } = await import("../src/lib/partb/seed");
   console.log("[setup] Applying migrations…");
   await migrate(db, { migrationsFolder: "./drizzle" });
   const { rows } = await pool.query("select count(*)::int as n from users");
@@ -27,6 +28,6 @@ async function main() {
 
 main().catch(async (e) => {
   console.error(e);
-  await pool.end().catch(() => {});
+  if (process.env.DATABASE_URL) await (await import("../src/db")).pool.end().catch(() => {});
   process.exit(1);
 });
