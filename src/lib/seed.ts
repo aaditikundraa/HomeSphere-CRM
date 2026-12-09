@@ -86,6 +86,8 @@ const TABLES = [
   "settings", "reps", "customers", "leads", "web_events", "deals", "tickets", "devices", "appointments",
   "communications", "activities", "automations", "automation_runs", "approvals", "notifications", "campaigns",
   "chat_messages", "once_flags", "service_agents", "stakeholders",
+  // Part B
+  "identities", "consents", "merge_reviews", "merge_log", "handoffs", "health_scores", "priority_log", "source_events", "score_overrides", "partb_steps",
 ];
 
 export const SERVICE_AGENTS: { name: string; skills: string[]; city: string; capacity: number; level: "agent" | "lead" | "manager" }[] = [

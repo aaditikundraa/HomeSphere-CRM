@@ -2,7 +2,9 @@
  * Idempotent Part B data: safe to run on every deploy (scripts/setup.ts) and after "Reset demo data".
  * Running it twice creates no duplicates.
  */
-import { and, eq, isNull } from "drizzle-orm";
+import { and, eq, inArray, isNull } from "drizzle-orm";
+import { healthInputFrom, healthScore } from "@/lib/engine/shared/health";
+import { writeHealth } from "@/lib/engine/shared/dataSources";
 import { db, pool, schema } from "@/db";
 import { DAY, PARTB_REPS } from "./fixtures";
 
@@ -52,6 +54,27 @@ export async function ensurePartB(now = new Date()) {
   // 4 · Two possible duplicates waiting for a CRM admin (merge-review page).
   await ensureReviewExample(now, "review-email", "Meera Iyer", "M. Iyer", (c) => ({ email: c.email, phone: "+919845011102" }), "email", (c) => `Same email ${c.email} but no verified mobile in common`);
   await ensureReviewExample(now, "review-namecity", "Amit Shah", "Amit Shah", () => ({ email: "amit.shah.pune@example.com", phone: "+919822011104" }), "name_city", (c) => `Same name "${c.name}" and city ${c.city}`);
+
+  // 5 · A first health score for every customer.
+  await backfillHealth(now);
+}
+
+/** First health score for customers that have none yet, so the gate has something to read before the first daily run. */
+async function backfillHealth(now: Date) {
+  const cs = await db.select().from(schema.customers).where(and(eq(schema.customers.status, "customer"), isNull(schema.customers.health)));
+  if (!cs.length) return;
+  const ids = cs.map((c) => c.id);
+  const [tickets, devices] = await Promise.all([
+    db.select({ customerId: schema.tickets.customerId, createdAt: schema.tickets.createdAt, isComplaint: schema.tickets.isComplaint, sentiment: schema.tickets.sentiment }).from(schema.tickets).where(inArray(schema.tickets.customerId, ids)),
+    db.select({ customerId: schema.devices.customerId, status: schema.devices.status, lastSeenAt: schema.devices.lastSeenAt }).from(schema.devices).where(inArray(schema.devices.customerId, ids)),
+  ]);
+  await writeHealth(
+    now,
+    cs.map((c) => {
+      const h = healthScore(healthInputFrom(c, tickets.filter((t) => t.customerId === c.id), devices.filter((d) => d.customerId === c.id), now), now);
+      return { id: c.id, score: h.score, reasons: h.reasons, stale: h.stale, changed: true };
+    }),
+  );
 }
 
 async function ensureReviewExample(
