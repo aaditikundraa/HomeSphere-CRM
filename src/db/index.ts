@@ -24,6 +24,16 @@ function stripParams(url: string) {
 }
 
 const g = globalThis as unknown as { __hsPool?: Pool };
-export const pool = g.__hsPool ?? (g.__hsPool = makePool());
+const realPool = () => g.__hsPool ?? (g.__hsPool = makePool());
+
+// The pool is created on first use, not on import, so `next build` can load pages without DATABASE_URL.
+// The proxy keeps Pool's prototype so drizzle still recognises it as a pool.
+export const pool: Pool = new Proxy(Object.create(Pool.prototype) as Pool, {
+  get(_t, prop) {
+    const p = realPool();
+    const v = Reflect.get(p, prop, p);
+    return typeof v === "function" ? v.bind(p) : v;
+  },
+});
 export const db = drizzle(pool, { schema });
 export { schema };
