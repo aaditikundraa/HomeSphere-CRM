@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { requireSession } from "@/lib/auth";
+import { PendingButton } from "@/components/PendingButton";
 import { getCtx } from "@/lib/core";
 import { emailStatus } from "@/lib/email";
 import { aiEnabled } from "@/lib/ai";
@@ -66,7 +67,7 @@ export default async function Demo() {
             </form>
             <p className="text-[11px] text-muted">Restores all demo customers, deals and tickets. Team accounts are kept.</p>
             <form action={compareAction} className="border-t border-line pt-3">
-              <button className="btn-secondary btn-sm w-full">▶ Compare before vs after (resets data, ~5 s)</button>
+              <PendingButton className="btn-secondary btn-sm w-full" label="▶ Compare before vs after (resets data, 10–20 s)" pendingLabel="Running both passes… (about 10–20 s)" />
             </form>
           </div>
         </Card>

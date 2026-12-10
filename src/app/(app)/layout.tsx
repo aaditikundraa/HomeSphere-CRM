@@ -1,10 +1,9 @@
 import { fmtOffset } from "@/components/ui";
 import { Suspense } from "react";
-import { and, eq, inArray, sql } from "drizzle-orm";
 import { LogOut, CalendarClock } from "lucide-react";
-import { db, schema } from "@/db";
 import { requireSession } from "@/lib/auth";
-import { getCtx, stageOf } from "@/lib/core";
+import { stageOf } from "@/lib/core";
+import { shellData } from "@/lib/shell";
 import { Sidebar, MobileNav } from "@/components/Sidebar";
 import { NotificationBell } from "@/components/NotificationBell";
 import { FlashFromUrl } from "@/components/FlashFromUrl";
@@ -17,12 +16,8 @@ export const maxDuration = 60;
 
 export default async function AppLayout({ children }: { children: React.ReactNode }) {
   const session = await requireSession();
-  const ctx = await getCtx();
   const teams = session.team === "manager" ? ["marketing", "sales", "service", "manager"] : [session.team];
-  const [{ n }] = await db
-    .select({ n: sql<number>`count(*)::int` })
-    .from(schema.approvals)
-    .where(and(eq(schema.approvals.status, "pending"), inArray(schema.approvals.team, teams)));
+  const { approvals: n, ctx } = await shellData(teams);
   const meta = TEAM_META[session.team];
 
   return (

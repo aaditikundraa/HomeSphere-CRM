@@ -6,6 +6,9 @@ async function main() {
     console.warn("[setup] DATABASE_URL not set — skipping database setup.");
     return;
   }
+  // Migrations run on the direct connection (DIRECT_URL) when one is set; the app itself uses the pooler.
+  process.env.HS_USE_DIRECT_URL = "1";
+  if (process.env.DIRECT_URL) console.log("[setup] Using DIRECT_URL for migrations.");
   const { migrate } = await import("drizzle-orm/node-postgres/migrator");
   const { db, pool } = await import("../src/db");
   const { resetAndSeed } = await import("../src/lib/seed");

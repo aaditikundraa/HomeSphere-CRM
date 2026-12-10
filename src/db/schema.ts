@@ -7,7 +7,6 @@ import {
   timestamp,
   jsonb,
   doublePrecision,
-  index,
   uniqueIndex,
 } from "drizzle-orm/pg-core";
 

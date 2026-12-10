@@ -1,4 +1,5 @@
 import { requireSession } from "@/lib/auth";
+import { PendingButton } from "@/components/PendingButton";
 import { liveMetrics, loadComparison, projections, sections, SCALE, type MetricRow, type RawMetrics } from "@/lib/metrics";
 import { AutomationTag, Card, Chip, PageHeader, Stat } from "@/components/ui";
 import { compareAction } from "../../actions";
@@ -48,7 +49,7 @@ export default async function MetricsPage() {
         subtitle="Brief §9 KPIs for every automation, measured from the CRM's own records — legacy (before) vs One HomeSphere (after)."
         actions={
           <form action={compareAction}>
-            <button className="btn-primary">▶ Compare before vs after</button>
+            <PendingButton className="btn-primary" label="▶ Compare before vs after" pendingLabel="Running both passes… (about 10–20 s)" />
           </form>
         }
       />
@@ -79,7 +80,7 @@ export default async function MetricsPage() {
         </>
       ) : (
         <Card className="mb-6" title="No comparison yet">
-          <div className="px-5 py-6 text-sm text-muted">Press <b>Compare before vs after</b> to measure both modes on the same workload. It takes a few seconds and resets the demo data.</div>
+          <div className="px-5 py-6 text-sm text-muted">Press <b>Compare before vs after</b> to measure both modes on the same workload. It takes about 10–20 seconds and resets the demo data.</div>
         </Card>
       )}
 

@@ -48,15 +48,18 @@ Pages: `/before`, `/part-1`, `/part-b` (overview + live counts), `/part-b/journe
    - Choose region **Asia Pacific (Mumbai) / ap-south-1**. This matters: the app is pinned to Vercel's Mumbai region (`vercel.json`), so the database must be close.
    - Copy the connection string:
      - Neon: *Connection string*
-     - Supabase: *Connect → Session pooler* URI
+     - Supabase: *Connect → Transaction pooler* URI (port **6543**) for `DATABASE_URL`, and the *Direct connection* or *Session pooler* URI (port 5432) for `DIRECT_URL`
 2. **Code:** push this folder to a GitHub repository.
 3. **Vercel:** *Add New → Project* → import the repository. Under **Environment Variables**, add:
-   - `DATABASE_URL`: the connection string
+   - `DATABASE_URL`: the connection string (on Supabase, the transaction pooler on port 6543)
+   - *(Supabase, recommended)* `DIRECT_URL`: the port-5432 connection, used only to run migrations during the build
    - `AUTH_SECRET`: any long random text
    - *(optional)* `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM` for real emails. You can skip these and enter the details in the app instead (see *Real emails*).
    - *(optional)* `ANTHROPIC_API_KEY` for generative AI
 4. Click **Deploy**. The build creates the tables and loads the demo data automatically on the first deploy.
 5. Open `https://<your-app>.vercel.app/api/health`. It should show `"ok": true`.
+
+**Measuring speed (developers):** run the app with `DEBUG_TIMING=1` to log each action's duration and query count (`[timing] …`); `GET /api/debug/timing` then returns the running query total (404 otherwise). `DEBUG_DB_LATENCY_MS=5` adds a delay to every query locally to imitate a hosted database.
 
 ### Real emails
 The easiest way: sign in as the manager (`professor@homesphere.demo`), open the **Demo control panel → 4 · Email settings** and fill in:

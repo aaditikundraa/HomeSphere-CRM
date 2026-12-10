@@ -182,10 +182,7 @@ async function seed(includeUsers: boolean) {
   };
   const namedRows = await db.insert(schema.customers).values(named).returning();
   const byName = (n: string) => namedRows.find((x) => x.name === n)!;
-  for (const c of namedRows) {
-    const list = namedDevices[c.name] ?? [];
-    if (list.length) await db.insert(schema.devices).values(list.map(([type, location]) => ({ customerId: c.id, type, location, status: "online" as const, lastSeenAt: now })));
-  }
+  await db.insert(schema.devices).values(namedRows.flatMap((c) => (namedDevices[c.name] ?? []).map(([type, location]) => ({ customerId: c.id, type, location, status: "online" as const, lastSeenAt: now }))));
   // Vivek removed a device
   await db.insert(schema.devices).values({ customerId: byName("Vivek Bansal").id, type: "Security camera", location: "Balcony", status: "removed", lastSeenAt: ago(12) });
 
@@ -245,7 +242,11 @@ async function seed(includeUsers: boolean) {
     }
   }
   await db.insert(schema.devices).values(devs);
-  for (const c of genRows.filter((x) => x.entitlement === "amc")) await db.update(schema.customers).set({ entitlementEndsAt: ahead(between(60, 330)), lastPreventiveVisitAt: ago(between(10, 80)) }).where(eq(schema.customers.id, c.id));
+  const amc = genRows.filter((x) => x.entitlement === "amc").map((c) => ({ id: c.id, ends: ahead(between(60, 330)), visit: ago(between(10, 80)) }));
+  if (amc.length)
+    await db.execute(sql`update customers set entitlement_ends_at = v.ends, last_preventive_visit_at = v.visit
+      from (values ${sql.join(amc.map((a) => sql`(${a.id}::int, ${a.ends.toISOString()}::timestamp, ${a.visit.toISOString()}::timestamp)`), sql`, `)}) as v(id, ends, visit)
+      where customers.id = v.id`);
 
   /* ── Historical tickets ── */
   const cats = ["password", "wifi", "camera_offline", "billing", "subscription", "installation_status", "cloud_storage", "technician_visit", "lock_malfunction", "complaint"];
@@ -313,6 +314,7 @@ async function seed(includeUsers: boolean) {
   /* ── Churn scores for everyone ── */
   const allTickets = await db.select().from(schema.tickets);
   const allDevices = await db.select().from(schema.devices);
+  const churn: { id: number; score: number; reasons: string[] }[] = [];
   for (const c of allCustomers) {
     const ct = allTickets.filter((t) => t.customerId === c.id);
     const since60 = now.getTime() - 60 * DAY;
@@ -326,13 +328,25 @@ async function seed(includeUsers: boolean) {
       negativeSentimentRecent: ct.some((t) => t.createdAt.getTime() >= since60 && t.sentiment.includes("negative")),
       devicesRemoved: allDevices.filter((d) => d.customerId === c.id && d.status === "removed").length,
     });
-    if (ch.score) await db.update(schema.customers).set({ churnScore: ch.score, churnReasons: ch.reasons }).where(eq(schema.customers.id, c.id));
+    if (ch.score) churn.push({ id: c.id, score: ch.score, reasons: ch.reasons });
   }
+  if (churn.length)
+    await db.execute(sql`update customers set churn_score = v.score, churn_reasons = v.reasons
+      from (values ${sql.join(churn.map((x) => sql`(${x.id}::int, ${x.score}::int, ${JSON.stringify(x.reasons)}::jsonb)`), sql`, `)}) as v(id, score, reasons)
+      where customers.id = v.id`);
 
   /* ── Prospects, leads, web behaviour ── */
   const interests = ["camera", "doorbell", "smart_lock", "lighting", "hub", "whole_home", "business_security", "energy"];
   const enquiries = Object.keys(await import("./engine/scoring").then((m) => m.ENQUIRY_TYPES)).filter((e) => e !== "existing_customer");
   const sources = ["Google search ad", "Instagram / Facebook", "Website", "Comparison website", "Exhibition / society event", "Customer referral", "Architect / interior designer", "Online marketplace", "Inbound phone", "Business prospect list"];
+  // Rows are built in memory in the same order (and with the same random draws) as before, then
+  // written in a few bulk inserts instead of several round trips per prospect.
+  type CustIns = typeof schema.customers.$inferInsert;
+  const pCust: CustIns[] = [];
+  const pEvents: { ci: number; row: Omit<typeof schema.webEvents.$inferInsert, "customerId"> }[] = [];
+  const pLeads: { ci: number; row: Omit<typeof schema.leads.$inferInsert, "customerId"> }[] = [];
+  const pDeals: { ci: number; li: number; row: Omit<typeof schema.deals.$inferInsert, "customerId" | "leadId"> }[] = [];
+  const pStake: { di: number; row: Omit<typeof schema.stakeholders.$inferInsert, "dealId"> }[] = [];
   for (let i = 0; i < 70; i++) {
     const x = r();
     const segment = (x < 0.45 ? "A" : x < 0.75 ? "B" : x < 0.9 ? "C" : "D") as "A" | "B" | "C" | "D";
@@ -344,22 +358,18 @@ async function seed(includeUsers: boolean) {
     const enquiry = segment === "D" ? "business_quote" : source === "Architect / interior designer" ? "partner_referral" : source === "Customer referral" ? "customer_referral" : source === "Exhibition / society event" ? "event_scan" : source === "Inbound phone" ? "phone_call" : pick(enquiries.filter((e) => !["partner_referral", "customer_referral", "event_scan", "phone_call", "business_quote"].includes(e)));
     const budget = r() < 0.6 ? (segment === "A" ? between(8, 15) * 1000 : segment === "B" ? between(30, 60) * 1000 : segment === "C" ? between(100, 300) * 1000 : between(75, 500) * 1000) : null;
     const createdAt = ago(between(0, 120), between(0, 23));
-    const [c] = await db
-      .insert(schema.customers)
-      .values({ name: `${first} ${last}`, businessName: segment === "D" ? pick(BUSINESS) : null, email: `${first}.${last}.p${i}@example.com`.toLowerCase(), phone: `+9197${String(10000000 + Math.floor(r() * 89999999)).slice(0, 8)}`, city, segment, propertyType: segment === "D" ? "Office" : segment === "C" ? "Villa" : "Apartment", homeOwner: r() < 0.75, status: "prospect", createdAt })
-      .returning();
+    const cRow = { name: `${first} ${last}`, businessName: segment === "D" ? pick(BUSINESS) : null, email: `${first}.${last}.p${i}@example.com`.toLowerCase(), phone: `+9197${String(10000000 + Math.floor(r() * 89999999)).slice(0, 8)}`, city, segment, propertyType: segment === "D" ? "Office" : segment === "C" ? "Villa" : "Apartment", homeOwner: r() < 0.75, status: "prospect" as const, createdAt };
+    const ci = pCust.push(cRow) - 1;
+    const c = cRow;
     const nViews = between(0, 6);
-    const evs: (typeof schema.webEvents.$inferInsert)[] = [];
-    for (let k = 0; k < nViews; k++) evs.push({ customerId: c.id, type: "page_view", detail: r() < 0.3 ? `/pricing/${interest}` : `/products/${interest}`, createdAt: new Date(createdAt.getTime() + k * 3600_000) });
-    if (r() < 0.5) evs.push({ customerId: c.id, type: "email_open", detail: "Newsletter", createdAt });
-    if (evs.length) await db.insert(schema.webEvents).values(evs);
-    const s = scoreLead({ segment, budget, homeOwner: c.homeOwner, propertyType: c.propertyType, city, enquiry, source }, evs.map((e) => ({ type: e.type, detail: e.detail, createdAt: e.createdAt })));
+    const evs: Omit<typeof schema.webEvents.$inferInsert, "customerId">[] = [];
+    for (let k = 0; k < nViews; k++) evs.push({ type: "page_view", detail: r() < 0.3 ? `/pricing/${interest}` : `/products/${interest}`, createdAt: new Date(createdAt.getTime() + k * 3600_000) });
+    if (r() < 0.5) evs.push({ type: "email_open", detail: "Newsletter", createdAt });
+    for (const e of evs) pEvents.push({ ci, row: e });
+    const s = scoreLead({ segment, budget, homeOwner: c.homeOwner, propertyType: c.propertyType, city, enquiry, source }, evs.map((e) => ({ type: e.type, detail: e.detail ?? null, createdAt: e.createdAt! })));
     const stage = s.band === "mql" ? "mql" : "nurture";
     const lastActivity = i % 9 === 0 ? ago(between(50, 110)) : createdAt;
-    const [lead] = await db
-      .insert(schema.leads)
-      .values({
-        customerId: c.id,
+    const leadRow: Omit<typeof schema.leads.$inferInsert, "customerId"> = {
         source,
         productInterest: interest,
         enquiry,
@@ -374,8 +384,8 @@ async function seed(includeUsers: boolean) {
         handoffSummary: stage === "mql" ? `${c.name}, ${city}, Segment ${segment}. Interested in ${PRODUCT_LABELS[interest]}.` : null,
         createdAt,
         lastActivityAt: lastActivity,
-      })
-      .returning();
+      };
+    const li = pLeads.push({ ci, row: leadRow }) - 1;
     if (stage === "mql") {
       const value = estimateDealValue(segment, budget);
       const res = allocateRep({ segment, value, city, interest }, sellers.map((sx) => ({ ...sx, openLoad: 0 })));
@@ -403,11 +413,9 @@ async function seed(includeUsers: boolean) {
         serviceHold: false,
       };
       const nba = nextBestAction(d, now);
-      await db.update(schema.leads).set({ assignedRepId: repId, stage: st === "won" ? "converted" : st === "contact" ? "mql" : "accepted" }).where(eq(schema.leads.id, lead.id));
+      Object.assign(leadRow, { assignedRepId: repId, stage: st === "won" ? "converted" : st === "contact" ? "mql" : "accepted" });
       const rec = recommendBundle({ segment, interest, owned: [], propertyType: c.propertyType, value, flats: null });
-      const [dealRow] = await db.insert(schema.deals).values({
-        customerId: c.id,
-        leadId: lead.id,
+      const di = pDeals.push({ ci, li, row: {
         repId,
         title: `${PRODUCT_LABELS[interest]} — ${c.businessName ?? c.name}`,
         value,
@@ -433,15 +441,22 @@ async function seed(includeUsers: boolean) {
         nbaStatus: nba ? (i % 5 === 0 ? "accepted" : i % 7 === 0 ? "overridden" : "suggested") : null,
         stalled: isStalled(d, now),
         createdAt,
-      }).returning();
+      } }) - 1;
       if (segment === "D") {
-        await db.insert(schema.stakeholders).values([
-          { dealId: dealRow.id, name: `${pick(FIRST)} ${last}`, role: "owner", influence: "decision_maker", contacted: i % 2 === 0, createdAt },
-          ...(i % 2 === 0 ? [{ dealId: dealRow.id, name: `${pick(FIRST)} ${pick(LAST)}`, role: "operations" as const, influence: "influencer" as const, contacted: true, createdAt }] : []),
-        ]);
+        pStake.push({ di, row: { name: `${pick(FIRST)} ${last}`, role: "owner", influence: "decision_maker", contacted: i % 2 === 0, createdAt } });
+        if (i % 2 === 0) pStake.push({ di, row: { name: `${pick(FIRST)} ${pick(LAST)}`, role: "operations", influence: "influencer", contacted: true, createdAt } });
       }
-      if (st === "won") await db.update(schema.customers).set({ status: "customer", lifetimeValue: value, products: [interest], appActivatedAt: ago(1), entitlement: segment === "D" ? "amc" : "none", entitlementEndsAt: segment === "D" ? ahead(360) : null }).where(eq(schema.customers.id, c.id));
+      if (st === "won") Object.assign(cRow, { status: "customer", lifetimeValue: value, products: [interest], appActivatedAt: ago(1), entitlement: segment === "D" ? "amc" : "none", entitlementEndsAt: segment === "D" ? ahead(360) : null });
     }
+  }
+  // Flush: ids are assigned in insert order, so sorting the returned ids keeps rows matched to their buffer index.
+  const ids = (rows: { id: number }[]) => rows.map((x) => x.id).sort((a, b) => a - b);
+  const custIds = ids(await db.insert(schema.customers).values(pCust).returning({ id: schema.customers.id }));
+  if (pEvents.length) await db.insert(schema.webEvents).values(pEvents.map((e) => ({ ...e.row, customerId: custIds[e.ci] })));
+  const leadIds = ids(await db.insert(schema.leads).values(pLeads.map((l) => ({ ...l.row, customerId: custIds[l.ci] }))).returning({ id: schema.leads.id }));
+  if (pDeals.length) {
+    const dealIds = ids(await db.insert(schema.deals).values(pDeals.map((d) => ({ ...d.row, customerId: custIds[d.ci], leadId: leadIds[d.li] }))).returning({ id: schema.deals.id }));
+    if (pStake.length) await db.insert(schema.stakeholders).values(pStake.map((x) => ({ ...x.row, dealId: dealIds[x.di] })));
   }
 
   // Sumidha — sales is cross-selling a smart lock while service relationship is ongoing

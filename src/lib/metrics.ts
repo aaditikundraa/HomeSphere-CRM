@@ -4,7 +4,7 @@
  * so only activity generated in the app is compared.
  */
 import { db, schema } from "@/db";
-import { and, eq, inArray, isNotNull } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import { DAY, getCtx, setSetting, clearFlagCache, withBatch } from "./core";
 import { ticketPriority } from "./engine/scoring";
 
@@ -67,21 +67,31 @@ const std = (xs: number[]) => {
 };
 
 /** Bulk-loads everything once (≈ 15 queries) and computes the raw KPIs for one mode. */
-export async function computeRaw(mode: Mode, now?: Date): Promise<RawMetrics> {
-  const at = now ?? (await getCtx()).now;
+/** Every table the metrics read, loaded once (11 queries) and shared by both modes. */
+async function loadMetricData() {
   const [leads, deals, reps, tickets, customers, devices, appts, comms, runs, campaigns, approvals] = await Promise.all([
-    db.select().from(schema.leads).where(eq(schema.leads.mode, mode)),
+    db.select().from(schema.leads),
     db.select().from(schema.deals),
     db.select().from(schema.reps),
     db.select().from(schema.tickets),
     db.select().from(schema.customers),
     db.select().from(schema.devices),
-    db.select().from(schema.appointments).where(eq(schema.appointments.mode, mode)),
-    db.select().from(schema.communications).where(eq(schema.communications.mode, mode)),
-    db.select().from(schema.automationRuns).where(eq(schema.automationRuns.mode, mode)),
-    db.select().from(schema.campaigns).where(eq(schema.campaigns.mode, mode)),
+    db.select().from(schema.appointments),
+    db.select().from(schema.communications),
+    db.select().from(schema.automationRuns),
+    db.select().from(schema.campaigns),
     db.select().from(schema.approvals),
   ]);
+  return { leads, deals, reps, tickets, customers, devices, appts, comms, runs, campaigns, approvals };
+}
+type MetricData = Awaited<ReturnType<typeof loadMetricData>>;
+
+export async function computeRaw(mode: Mode, now?: Date, data?: MetricData): Promise<RawMetrics> {
+  const at = now ?? (await getCtx()).now;
+  const all = data ?? (await loadMetricData());
+  const byMode = <T extends { mode: string | null }>(rows: T[]) => rows.filter((r) => r.mode === mode);
+  const { deals, reps, tickets, customers, devices, approvals } = all;
+  const [leads, appts, comms, runs, campaigns] = [byMode(all.leads), byMode(all.appts), byMode(all.comms), byMode(all.runs), byMode(all.campaigns)];
   const md = deals.filter((d) => d.mode === mode);
   const mt = tickets.filter((t) => t.mode === mode);
   const repMap = new Map(reps.map((r) => [r.id, r]));
@@ -424,7 +434,8 @@ export async function runComparison(): Promise<Comparison> {
 
 export async function liveMetrics() {
   const ctx = await getCtx();
-  const [legacy, onesphere] = await Promise.all([computeRaw("legacy", ctx.now), computeRaw("onesphere", ctx.now)]);
-  const any = await db.select({ id: schema.leads.id }).from(schema.leads).where(and(isNotNull(schema.leads.mode), inArray(schema.leads.mode, ["legacy", "onesphere"]))).limit(1);
-  return { legacy, onesphere, hasData: any.length > 0 || legacy.tickets + onesphere.tickets > 0 };
+  const data = await loadMetricData();
+  const [legacy, onesphere] = await Promise.all([computeRaw("legacy", ctx.now, data), computeRaw("onesphere", ctx.now, data)]);
+  const any = data.leads.some((l) => l.mode === "legacy" || l.mode === "onesphere");
+  return { legacy, onesphere, hasData: any || legacy.tickets + onesphere.tickets > 0 };
 }

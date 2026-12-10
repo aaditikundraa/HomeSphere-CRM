@@ -29,6 +29,13 @@
       "when": 1796900249207,
       "tag": "0003_partb_step_unique",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1796901227062,
+      "tag": "0004_perf_indexes",
+      "breakpoints": true
     }
   ]
 }

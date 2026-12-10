@@ -1,6 +1,8 @@
 "use server";
 
-import { revalidatePath } from "next/cache";
+import { revalidatePath, revalidateTag } from "next/cache";
+import { SHELL_TAG } from "@/lib/shell";
+import { timed } from "@/lib/timing";
 import { redirect } from "next/navigation";
 import bcrypt from "bcryptjs";
 import { z } from "zod";
@@ -32,10 +34,11 @@ async function act(path: string, fn: () => Promise<string | void>): Promise<neve
   let msg = "Done";
   let err: string | null = null;
   try {
-    msg = (await fn()) || "Done";
+    msg = (await timed(`action ${path}`, fn)) || "Done";
   } catch (e) {
     err = e instanceof Error ? e.message : String(e);
   }
+  revalidateTag(SHELL_TAG);
   revalidatePath("/", "layout");
   redirect(err ? withParam(path, "err", err) : withParam(path, "flash", msg));
 }
@@ -196,6 +199,7 @@ export async function scenarioAction(form: FormData) {
   } catch (e) {
     err = e instanceof Error ? e.message : String(e);
   }
+  revalidateTag(SHELL_TAG);
   revalidatePath("/", "layout");
   redirect(err ? withParam("/demo", "err", err) : `${link}?flash=${encodeURIComponent(message)}`);
 }
@@ -681,5 +685,6 @@ export async function markNotificationsReadAction() {
   if (!s) return;
   const teams = s.team === "manager" ? ["all", "manager", "marketing", "sales", "service"] : ["all", s.team];
   await db.update(schema.notifications).set({ read: true }).where(inArray(schema.notifications.team, teams));
+  revalidateTag(SHELL_TAG);
   revalidatePath("/", "layout");
 }

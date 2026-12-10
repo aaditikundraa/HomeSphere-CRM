@@ -1,6 +1,6 @@
 "use client";
 /* eslint-disable @next/next/no-img-element */
-import Link from "next/link";
+import Link, { useLinkStatus } from "next/link";
 import { usePathname } from "next/navigation";
 import {
   LayoutDashboard, Megaphone, Send, Briefcase, KanbanSquare, Headset, Bot, Truck, Users, Mail,
@@ -73,6 +73,7 @@ export function Sidebar({ team, approvals, stage }: { team: string; approvals: n
                   <Icon size={17} strokeWidth={active ? 2.3 : 1.8} style={{ color: active ? g.color ?? "#31318C" : undefined }} />
                   <span className="flex-1">{it.label}</span>
                   {!!it.badge && <span className="rounded-full bg-amber-500 px-1.5 text-[11px] font-bold text-white">{it.badge}</span>}
+                  <LinkPending />
                 </Link>
               );
             })}
@@ -97,4 +98,10 @@ export function MobileNav() {
       ))}
     </div>
   );
+}
+
+/** Small spinner on the link you just clicked while its page loads, so navigation never looks frozen. */
+function LinkPending() {
+  const { pending } = useLinkStatus();
+  return pending ? <span aria-label="Loading" className="h-3 w-3 animate-spin rounded-full border-2 border-brand-indigo border-t-transparent" /> : null;
 }
