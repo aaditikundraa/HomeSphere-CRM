@@ -88,8 +88,8 @@ export default async function MetricsPage() {
       <div className="mb-4 grid gap-4 sm:grid-cols-2 xl:grid-cols-4" data-testid="partb-metrics">
         <Stat label="Duplicate rate before → after merge" value={`${(pb.dupRateBefore * 100).toFixed(1)}% → ${(pb.dupRateAfter * 100).toFixed(1)}%`} hint={`${pb.duplicatesBefore} duplicate records of ${pb.records} before · ${pb.duplicatesAfter} of ${pb.active} after (${pb.merged} merged)`} color="#2f7f7b" />
         <Stat label="Messages blocked by the contact policy" value={pb.blockedTotal} hint="Not sent, each logged with its reason" color="#b91c1c" />
-        <Stat label="Hold / P1 response time" value={pb.holdResponse.avgMin == null ? "—" : `${pb.holdResponse.avgMin} min`} hint={pb.holdResponse.n ? `${pb.holdResponse.withinSla} of ${pb.holdResponse.n} answered within 15 min` : "No escalated ticket answered yet"} />
-        <Stat label="Health-gate pass rate" value={`${Math.round(pb.gate.rate * 100)}%`} hint={`${pb.gate.pass} of ${pb.gate.total} customers may receive offers now`} />
+        <Stat label="P1 first response (created → first reply)" value={pb.holdResponse.avgMin == null ? "—" : `${pb.holdResponse.avgMin} min`} hint={pb.holdResponse.n ? `${pb.holdResponse.withinSla} of ${pb.holdResponse.n} answered within 15 min${pb.holdResponse.unanswered ? ` · ${pb.holdResponse.unanswered} P1 not answered yet (excluded)` : ""}` : pb.holdResponse.unanswered ? `${pb.holdResponse.unanswered} P1 not answered yet — excluded until a first response is logged` : "No P1 tickets yet — run Scenario B"} />
+        <Stat label="Health-gate pass rate" value={pb.gate.scored ? `${Math.round(pb.gate.rate * 100)}%` : "not scored yet"} hint={pb.gate.scored ? `${pb.gate.pass} of ${pb.gate.scored} scored customers may receive offers now` : "The daily health job has not run — use +3 days on the Demo page or reset the demo data"} />
       </div>
       <Card className="mb-6" title="Messages blocked, by reason" accent="#b91c1c">
         <ul className="divide-y divide-line">

@@ -42,12 +42,14 @@ export async function createTicket(
     description: string;
     source?: "customer" | "telemetry" | "social" | "chatbot";
     createdAt?: Date;
+    /** Fixed sentiment for scripted demos, so the outcome never depends on the AI's wording. */
+    sentiment?: "positive" | "neutral" | "negative" | "very_negative";
   },
 ) {
   const [c] = await db.select().from(schema.customers).where(eq(schema.customers.id, input.customerId));
   if (!c) throw new Error("Customer not found");
   const createdAt = input.createdAt ?? ctx.now;
-  const { sentiment, by } = await analyseSentiment(`${input.subject}. ${input.description}`);
+  const { sentiment, by } = input.sentiment ? { sentiment: input.sentiment, by: "rules" as const } : await analyseSentiment(`${input.subject}. ${input.description}`);
   const since = new Date(createdAt.getTime() - 30 * DAY);
   const prior = await db
     .select()
@@ -55,7 +57,8 @@ export async function createTicket(
     .where(and(eq(schema.tickets.customerId, c.id), gte(schema.tickets.createdAt, since)));
   const complaints30 = prior.filter((t) => t.isComplaint).length;
   const devices = await db.select().from(schema.devices).where(and(eq(schema.devices.customerId, c.id), ne(schema.devices.status, "removed")));
-  const isComplaint = input.category === "complaint" || sentiment === "very_negative";
+  // Part 2: a fault reported with negative sentiment also counts as a complaint (deck: "3rd complaint in 30 days").
+  const isComplaint = input.category === "complaint" || sentiment === "very_negative" || (ctx.partB && sentiment === "negative");
 
   let priority: "P1" | "P2" | "P3" | "P4" = "P3";
   let score = 0;
@@ -215,7 +218,10 @@ async function evaluateRisk(ctx: Ctx, ticketId: number, complaints30: number) {
     { label: "Public social-media post", passed: t.source === "social" },
     { label: "P1 for a high-value customer", passed: t.priority === "P1" && highValue },
   ];
-  const escalate = conds.slice(0, 3).some((x) => x.passed);
+  // Part 2 (deck, Scenario B): negative sentiment + 3 complaints in 30 days + LTV ≥ ₹1 lakh → hold.
+  const partBRule = ctx.partB && (t.sentiment === "negative" || t.sentiment === "very_negative") && t.isComplaint && complaints30 >= 2 && c.lifetimeValue >= 100000;
+  if (ctx.partB) conds.push({ label: "Negative sentiment + 3 complaints in 30 days + LTV ≥ ₹1 lakh", passed: partBRule });
+  const escalate = conds.slice(0, 3).some((x) => x.passed) || partBRule;
   const vipP1 = conds[3].passed;
   if (!escalate && !vipP1) return;
 

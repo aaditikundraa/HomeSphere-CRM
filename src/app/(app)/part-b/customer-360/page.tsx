@@ -57,6 +57,12 @@ export default async function Customer360ByRolePage({ searchParams }: { searchPa
   const lead = leads.find((l) => l.stage !== "merged") ?? leads[0];
   const latest = (...ds: (Date | null | undefined)[]) => ds.filter(Boolean).sort((a, b) => b!.getTime() - a!.getTime())[0] ?? null;
 
+  // Real last-change time per group; values that have not changed since the record was seeded say so.
+  const freshness = (at: Date | null, update: string) => {
+    if (!at || at.getTime() <= c.createdAt.getTime() + 60_000) return update === "batch" ? "nightly batch · seeded, no change yet" : "seeded · no change since the record was created";
+    return `updated ${fmtDate(at)} (${relTime(at, ctx.now)})`;
+  };
+
   // Each group's rows are built only when the role may see them, so masked data never reaches the page.
   const build: Record<string, () => { rows: Row[]; at: Date | null }> = {
     identity: () => ({
@@ -148,7 +154,7 @@ export default async function Customer360ByRolePage({ searchParams }: { searchPa
           const a = accessTo(role, g.key);
           const data = a === "hidden" ? null : build[g.key]();
           return (
-            <Card key={g.key} title={g.title} subtitle={`Source: ${g.systemOfRecord}${data?.at ? ` · updated ${relTime(data.at, ctx.now)}` : ""}`} actions={<Chip tone={ACCESS_TONE[a]}>{ACCESS_LABEL[a]}</Chip>}>
+            <Card key={g.key} title={g.title} subtitle={`Source: ${g.systemOfRecord} · ${freshness(data?.at ?? null, g.update)}`} actions={<Chip tone={ACCESS_TONE[a]}>{ACCESS_LABEL[a]}</Chip>}>
               {data ? (
                 <dl className="divide-y divide-line text-xs">
                   {data.rows.map(([k, v], i) => (

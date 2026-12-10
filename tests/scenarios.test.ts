@@ -9,7 +9,7 @@ import path from "node:path";
 import { getCtx, setSetting } from "@/lib/core";
 import { changeStage, createEnquiry, createTicket, fastForwardHours } from "@/lib/engine";
 
-const byName = async (n: string) => (await db.select().from(schema.customers).where(eq(schema.customers.name, n)))[0];
+const byName = async (n: string) => (await db.select().from(schema.customers).where(eq(schema.customers.name, n)).orderBy(schema.customers.id))[0];
 
 describe("All demo scenarios — One HomeSphere mode", () => {
   beforeAll(async () => {

@@ -236,17 +236,76 @@ describe("Part 2 against the database", () => {
     const resume = await resumeRules();
     expect(resume.find((r) => r.item.startsWith("Smart"))?.status).toBe("blocked");
     expect(resume.find((r) => r.item.startsWith("Cross"))?.status).toBe("blocked");
+
+    // Step 2: hold ON, the deck's decision text, health 22 and the real ticket id.
+    expect(rows[1].title).toBe("V4 escalation · service hold ON");
+    expect(rows[1].decision).toBe("Service hold ON + senior service manager alerted");
+    expect(rows[1].analytics).toMatch(/health 22\/100/);
+    expect(rows[1].analytics + rows[1].crmUpdates.join(" ")).not.toMatch(/undefined|null\/100/);
+    // One ticket number in every step.
+    const ids = new Set(rows.flatMap((r) => [r.title, r.event, r.analytics, r.decision, ...r.crmUpdates, ...r.sent.map((m) => m.text), ...r.blocked.map((m) => m.text)]).join(" ").match(/#\d+/g));
+    expect([...ids]).toEqual([`#${lock.id}`]);
+    // Step 3: campaign and renewal reminder both blocked for the hold (hold is checked before single owner).
+    const step3 = rows[2].blocked;
+    const campaign = step3.find((m) => /smart lighting/i.test(m.text))!;
+    const renewal = step3.find((m) => /renews/i.test(m.text))!;
+    expect(campaign.reason).toMatch(/^Service hold/);
+    expect(renewal.reason).toMatch(/^Service hold/);
+    expect(rows[2].sent).toHaveLength(0);
+    const comms = await db.select().from(schema.communications).where(eq(schema.communications.customerId, c.id));
+    expect(comms.some((m) => m.status === "blocked" && /renews/i.test(m.body) && /^Service hold/.test(m.statusNote ?? ""))).toBe(true);
+    expect(comms.some((m) => m.status !== "blocked" && m.status !== "suppressed" && /renews/i.test(m.body))).toBe(false);
+    // Care cover extended 30 days during the hold.
+    const care = await db.select().from(schema.activities).where(and(eq(schema.activities.customerId, c.id), eq(schema.activities.type, "care_extended")));
+    expect(care).toHaveLength(1);
+    // Step 5: the engineer answered inside the 15-minute SLA.
+    const [lockNow] = await db.select().from(schema.tickets).where(eq(schema.tickets.id, lock.id));
+    expect(lockNow.firstResponseAt!.getTime() - lockNow.createdAt.getTime()).toBeLessThanOrEqual(15 * 60_000);
   });
 
-  it("Scenario B fast-forward: CSAT 2 stays blocked, CSAT 5 resumes", async () => {
+  it("Part 2 V4 rule holds even when the AI calls the sentiment only 'negative'", async () => {
+    const { createTicket } = await import("@/lib/engine/service");
+    await runAll("B");
+    const [c] = await db.select().from(schema.customers).where(eq(schema.customers.partbKey, "scenario-b"));
+    await db.update(schema.customers).set({ serviceHold: false, serviceHoldReason: null }).where(eq(schema.customers.id, c.id));
+    const ctx = { ...(await getCtx()), mode: "onesphere" as const, partB: true };
+    await createTicket(ctx, { customerId: c.id, channel: "whatsapp", category: "lock_malfunction", subject: "Lock again", description: "Lock stopped again.", sentiment: "negative" });
+    const [after] = await db.select().from(schema.customers).where(eq(schema.customers.id, c.id));
+    expect(after.serviceHold).toBe(true);
+  });
+
+  it("a double-click cannot run a step twice", async () => {
+    const { resetScenario, nextStep } = await import("@/lib/partb/scenarios");
+    await resetScenario("A");
+    const res = await Promise.allSettled([nextStep("A"), nextStep("A"), nextStep("A")]);
+    expect(res.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+    const rows = await timeline("A");
+    expect(rows.map((r) => r.step)).toEqual([1]);
+    await runAll("A");
+    const all = await db.select().from(schema.partbSteps).where(eq(schema.partbSteps.scenario, "A"));
+    expect(all.map((r) => r.step).sort((a, b) => a - b)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+    const titles = all.sort((a, b) => a.step - b.step).map((r) => r.title);
+    expect(titles.filter((t) => /M1 re-score/.test(t))).toHaveLength(1);
+    expect(titles[8]).toMatch(/S2/);
+    expect(titles[9]).toMatch(/Arjun/);
+    expect(titles[10]).toMatch(/Blocked/);
+  });
+
+  it("Scenario B fast-forward: CSAT 2 stays blocked, CSAT 4 and 5 resume offer and cross-sell", async () => {
+    await runAll("B");
     const low = await fastForwardB(2, "test");
     expect(low.rows[0].status).toBe("blocked");
     await runAll("B");
     const high = await fastForwardB(5, "test");
     expect(high.health).toBeGreaterThanOrEqual(60);
     expect(high.rows[0].status).toBe("resumes");
-    expect(high.rows[1].status).toBe("waiting");
+    expect(high.rows[1].status).toBe("resumes");
     expect(high.rows[3].status).toBe("resumes");
+    await runAll("B");
+    const four = await fastForwardB(4, "test");
+    expect(four.health).toBeGreaterThanOrEqual(60);
+    expect(four.rows[0].status).toBe("resumes");
+    expect(four.rows[1].status).toBe("resumes");
   });
 
   it("Part 2 metrics reflect the scenarios", async () => {
@@ -255,5 +314,28 @@ describe("Part 2 against the database", () => {
     expect(m.dupRateAfter).toBeLessThan(m.dupRateBefore);
     expect(m.blockedTotal).toBeGreaterThan(0);
     expect(m.blocked.find((b) => b.key === "hold")!.n).toBeGreaterThan(0);
+    expect(m.gate.scored).toBeGreaterThan(0);
+    expect(m.gate.pass).toBeGreaterThan(0);
+  });
+
+  it("P1 response metric counts only answered P1 tickets; Scenario B's P1 is inside 15 minutes", async () => {
+    await pool.query("delete from tickets where priority = 'P1'");
+    await runAll("B");
+    const m = await partBMetrics();
+    expect(m.holdResponse.n).toBe(1);
+    expect(m.holdResponse.withinSla).toBe(1);
+    expect(m.holdResponse.avgMin).toBeLessThanOrEqual(15);
+  });
+
+  it("Compare before vs after keeps the slide 2 numbers", async () => {
+    const { runComparison } = await import("@/lib/metrics");
+    const r = await runComparison();
+    const pct = (a: number, b: number) => Math.round((a / b) * 100);
+    expect(pct(r.legacy.sentToSales, r.legacy.leads)).toBe(100);
+    expect(pct(r.onesphere.sentToSales, r.onesphere.leads)).toBe(64);
+    expect(pct(r.legacy.bigDealsEnterprise, r.legacy.bigDeals)).toBe(20);
+    expect(pct(r.onesphere.bigDealsEnterprise, r.onesphere.bigDeals)).toBe(100);
+    expect(Math.round(r.legacy.completeness * 100)).toBe(89);
+    expect(Math.round(r.onesphere.completeness * 100)).toBe(100);
   });
 });

@@ -313,7 +313,7 @@ export const CATALOG: AutomationDef[] = [
     conditions: [
       "Severity: security-critical (main door lock, all cameras) vs partial vs informational",
       "Customer: segment, lifetime value, business impact (number of devices / sites)",
-      "Time: after hours (9 pm – 7 am) for security issues",
+      "Time: after hours (8 pm – 7 am) for security issues",
       "History: complaints in the last 30 days",
       "Proactive: device offline > 30 minutes (telemetry)",
     ],

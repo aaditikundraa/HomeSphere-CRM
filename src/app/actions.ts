@@ -603,7 +603,8 @@ export async function decideMergeReviewAction(form: FormData) {
   await act(back(form, "/part-b/merge-review"), async () => {
     const s = await requireTeam("manager");
     const approve = form.get("decision") === "approve";
-    await decideReview(await getCtx(), Number(form.get("id")), approve, `${s.name} (CRM admin)`);
+    const r = await decideReview(await getCtx(), Number(form.get("id")), approve, `${s.name} (CRM admin)`);
+    if (r === null) return "That review had already been decided — nothing changed.";
     return approve ? "Merged into one HS-ID — the merge log has an Undo." : "Kept as two separate people.";
   });
 }

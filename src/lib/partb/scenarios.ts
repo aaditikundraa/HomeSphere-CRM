@@ -155,7 +155,9 @@ async function seedB(base: Date) {
   await db.insert(schema.campaigns).values({
     name: B.campaign.name, product: B.campaign.product, targetSegments: ["B", "C"], message: "Evening scenes: set the mood with HomeSphere smart lighting — 15% off this week.", mode: "onesphere", createdAt: t0,
   });
-  await refreshHealth(t0, c.id);
+  const h = await refreshHealth(t0, c.id);
+  await setSetting("partb_B_health0", String(h.score));
+  await setSetting("partb_B_ticket", "");
 }
 
 /** Recomputes the shared health score for one customer (daily batch in production). */
@@ -171,6 +173,20 @@ async function refreshHealth(now: Date, customerId: number) {
 }
 
 /* ───────── lookups ───────── */
+
+async function readSetting(key: string) {
+  const [r] = await db.select().from(schema.settings).where(eq(schema.settings.key, key));
+  return r?.value ?? "";
+}
+
+/** The one ticket Scenario B is about: the id step 1 created, read back by id in every later step. */
+async function ticketB() {
+  const id = Number(await readSetting("partb_B_ticket"));
+  if (!id) throw new Error("Run step 1 of Scenario B first (the lock-failure ticket does not exist yet).");
+  const [t] = await db.select().from(schema.tickets).where(eq(schema.tickets.id, id));
+  if (!t) throw new Error(`Scenario B ticket #${id} not found — press Run Scenario B to start again.`);
+  return t;
+}
 
 async function byKey(key: string) {
   const [c] = await db.select().from(schema.customers).where(eq(schema.customers.partbKey, key));
@@ -455,7 +471,8 @@ const STEPS_B: Step[] = [
     when: (b) => ist(b, 1, 20, 15),
     run: async (ctx) => {
       const c = await ritu();
-      const t = await createTicket(ctx, { customerId: c.id, channel: "whatsapp", category: "lock_malfunction", subject: "Entrance smart lock not working", description: "The entrance smart lock is not working and I can't lock the door. This is the third time this month — completely unacceptable.", source: "chatbot" });
+      const t = await createTicket(ctx, { customerId: c.id, channel: "whatsapp", category: "lock_malfunction", subject: "Entrance smart lock not working", description: "The entrance smart lock is not working and I can't lock the door. This is the third time this month — completely unacceptable.", source: "chatbot", sentiment: "very_negative" });
+      await setSetting("partb_B_ticket", String(t.id));
       await recordSourceEvent(ctx.now, "service", `ticket #${t.id}`, "ticket_update", c.id);
       return {
         title: `20:15 · lock failure → ${t.priority}, 15-minute SLA`,
@@ -471,16 +488,17 @@ const STEPS_B: Step[] = [
   {
     when: (b) => ist(b, 1, 20, 15),
     run: async () => {
-      const c = await ritu();
-      const [t] = await db.select().from(schema.tickets).where(and(eq(schema.tickets.customerId, c.id), eq(schema.tickets.category, "lock_malfunction")));
+      const [c, t, h0] = await Promise.all([ritu(), ticketB(), readSetting("partb_B_health0")]);
+      const health = Number(h0) || c.health;
+      if (!c.serviceHold) throw new Error(`V4 did not put Ritu on hold for ticket #${t.id} — press Run Scenario B to start again.`);
       return {
-        title: `V4 escalation · service hold ${c.serviceHold ? "ON" : "off"}`,
-        event: "Risk check on the new ticket.",
-        analytics: `Negative sentiment + 3 complaints in 30 days + LTV ₹2.5 lakh (≥ ₹1 lakh) · health ${c.health}/100 · value tier ${c.valueTier}.`,
+        title: "V4 escalation · service hold ON",
+        event: `Risk check on ticket #${t.id}.`,
+        analytics: `Negative sentiment (${t.sentiment.replace("_", " ")}) + 3 complaints in 30 days + LTV ₹2.5 lakh (≥ ₹1 lakh) · health ${health}/100 · value tier ${c.valueTier}.`,
         rule: "V4 risk escalation & cross-team service hold",
         codes: ["V4"],
-        decision: c.serviceHold ? `Hold ON — ${c.serviceHoldReason}` : "No hold",
-        crmUpdates: [`ticket #${t?.id}: escalated`, "customer: service hold ON + reason"],
+        decision: "Service hold ON + senior service manager alerted",
+        crmUpdates: [`ticket #${t.id}: escalated`, `customer: service hold ON — ${c.serviceHoldReason}`, "notification + approval: senior manager call"],
       };
     },
   },
@@ -512,7 +530,7 @@ const STEPS_B: Step[] = [
     when: (b) => ist(b, 1, 20, 17),
     run: async (ctx) => {
       const c = await ritu();
-      const [t] = await db.select().from(schema.tickets).where(and(eq(schema.tickets.customerId, c.id), eq(schema.tickets.category, "lock_malfunction")));
+      const t = await ticketB();
       const out = { sent: [] as TimelineMsg[], blocked: [] as TimelineMsg[] };
       await send(ctx, { customerId: c.id, channel: "whatsapp", body: `Hi Ritu, we're on it — ticket #${t.id}. ${B.engineer} will call you within 15 minutes. Meanwhile your door can be locked with the manual key: insert it under the keypad cover and turn clockwise.`, automationKey: "V1", purpose: "service", label: "Service message" }, out);
       return {
@@ -531,7 +549,7 @@ const STEPS_B: Step[] = [
     when: (b) => ist(b, 1, 20, 28),
     run: async (ctx, base) => {
       const c = await ritu();
-      const [t] = await db.select().from(schema.tickets).where(and(eq(schema.tickets.customerId, c.id), eq(schema.tickets.category, "lock_malfunction")));
+      const t = await ticketB();
       await db.update(schema.tickets).set({ firstResponseAt: ctx.now, status: "in_progress" }).where(eq(schema.tickets.id, t.id));
       const visit = ist(base, 1, 22, 0);
       await db.insert(schema.appointments).values({ customerId: c.id, type: "repair", technician: "Emergency technician (on call)", scheduledAt: visit, createdAt: ctx.now });
@@ -567,8 +585,7 @@ const STEPS_B: Step[] = [
   {
     when: (b) => ist(b, 1, 21, 11),
     run: async () => {
-      const c = await ritu();
-      const [t] = await db.select().from(schema.tickets).where(and(eq(schema.tickets.customerId, c.id), eq(schema.tickets.category, "lock_malfunction")));
+      const t = await ticketB();
       const created = t.createdAt.getTime();
       const sla = 15 * MIN; // P1 first-response SLA
       const fmt = (ms: number) => new Date(ms).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit", timeZone: "Asia/Kolkata" });
@@ -593,7 +610,7 @@ const STEPS_B: Step[] = [
     when: (b) => ist(b, 2, 11, 30),
     run: async (ctx) => {
       const c = await ritu();
-      const [t] = await db.select().from(schema.tickets).where(and(eq(schema.tickets.customerId, c.id), eq(schema.tickets.category, "lock_malfunction")));
+      const t = await ticketB();
       await db.update(schema.tickets).set({ status: "resolved", resolvedAt: ctx.now, surveySentAt: ctx.now }).where(eq(schema.tickets.id, t.id));
       await logActivity(ctx, { customerId: c.id, team: "service", type: "root_cause", title: "Lock replaced — root cause logged", detail: "Root cause: faulty motor board in batch LK-2207. Batch flagged for preventive checks.", automationKey: "V3" });
       await requestApproval(ctx, { key: "V4", customerId: c.id, team: "manager", kind: "goodwill", refId: t.id, title: `Goodwill for ${c.name}: Care extended 3 months free`, detail: "P1 lock failure, 3rd complaint in 30 days. Recovery approved by the senior service manager.", recommendation: "Approve — extend HomeSphere Care by 3 months at no cost." });
@@ -629,8 +646,33 @@ export async function scenarioState(s: ScenarioKey) {
   return { done: Number(m[`partb_${s}_step`] ?? 0) || 0, base: m[`partb_${s}_base`] ? new Date(m[`partb_${s}_base`]) : null, ff: m[`partb_${s}_ff`] ? (JSON.parse(m[`partb_${s}_ff`]) as FastForward) : null, total: STEP_COUNT[s] };
 }
 
+/* A double-click (or a retried request on a slow connection) must never run a step twice.
+   Each scenario takes a 2-minute lease in the settings table: an atomic upsert that only
+   succeeds when no other request holds an unexpired lease. */
+const LEASE_MS = 120_000;
+async function withLock<T>(s: ScenarioKey, fn: () => Promise<T>): Promise<T> {
+  const key = `partb_${s}_lock`;
+  const now = new Date();
+  const { rows } = await pool.query(
+    `insert into settings (key, value) values ($1, $2)
+     on conflict (key) do update set value = excluded.value where settings.value < $3
+     returning key`,
+    [key, new Date(now.getTime() + LEASE_MS).toISOString(), now.toISOString()],
+  );
+  if (!rows.length) throw new Error(`Scenario ${s} is already running — wait a moment and refresh.`);
+  try {
+    return await fn();
+  } finally {
+    await pool.query("update settings set value = '' where key = $1", [key]);
+  }
+}
+
 /** Resets only this scenario's demo records and seeds the "before" state from the deck. */
-export async function resetScenario(s: ScenarioKey) {
+export function resetScenario(s: ScenarioKey) {
+  return withLock(s, () => doReset(s));
+}
+
+async function doReset(s: ScenarioKey) {
   const ctx = await getCtx();
   const base = baseFor(s, ctx.now);
   await wipe(s);
@@ -643,31 +685,41 @@ export async function resetScenario(s: ScenarioKey) {
 }
 
 /** Runs the next step; returns false when the scenario is complete. */
-export async function nextStep(s: ScenarioKey) {
+export function nextStep(s: ScenarioKey) {
+  return withLock(s, () => doNext(s));
+}
+
+async function doNext(s: ScenarioKey) {
   let st = await scenarioState(s);
   if (!st.base || !(await byKey(s === "A" ? "scenario-a-lead" : "scenario-b"))) {
-    await resetScenario(s);
+    await doReset(s);
     st = await scenarioState(s);
   }
   if (st.done >= st.total) return false;
   const step = STEPS[s][st.done];
   const at = step.when(st.base!);
   const out = await step.run(await partbCtx(at), st.base!);
+  // The unique (scenario, step) index makes a repeated insert a no-op rather than a second copy.
   await db.insert(schema.partbSteps).values({
     scenario: s, step: st.done + 1, at, title: out.title, event: out.event, analytics: out.analytics ?? "", rule: out.rule ?? "", codes: out.codes ?? [],
     decision: out.decision ?? "", handoff: out.handoff ?? "", crmUpdates: out.crmUpdates ?? [], sent: out.sent ?? [], blocked: out.blocked ?? [], createdAt: new Date(),
-  });
+  }).onConflictDoNothing();
   await setSetting(`partb_${s}_step`, String(st.done + 1));
   return true;
 }
 
-export async function runAll(s: ScenarioKey) {
-  await resetScenario(s);
-  while (await nextStep(s));
+/** Resets and replays every step in one server request, under one lock. */
+export function runAll(s: ScenarioKey) {
+  return withLock(s, async () => {
+    await doReset(s);
+    while (await doNext(s));
+  });
 }
 
 export async function timeline(s: ScenarioKey) {
-  return db.select().from(schema.partbSteps).where(eq(schema.partbSteps.scenario, s)).orderBy(schema.partbSteps.step);
+  const rows = await db.select().from(schema.partbSteps).where(eq(schema.partbSteps.scenario, s)).orderBy(schema.partbSteps.step, schema.partbSteps.id);
+  // One card per step, even if an older database still holds a duplicate row.
+  return rows.filter((r, i) => i === 0 || rows[i - 1].step !== r.step);
 }
 
 /* ───────── Scenario B: resume rules & fast-forward ───────── */
@@ -699,21 +751,25 @@ export async function resumeRules(at?: Date): Promise<ResumeRow[]> {
   const fixed = tickets.some((t) => t.category === "lock_malfunction" && t.status === "resolved");
   return [
     { item: `Smart-lighting offer (“${B.campaign.name}”)`, rule: "Hold lifted + post-fix CSAT ≥ 4/5 + 14 days without a new complaint + health ≥ 60", status: passes ? "resumes" : "blocked", detail: passes ? "All conditions met — included in the next send." : `Still blocked: ${failing.join(", ") || gate.checks.filter((x) => !x.passed).map((x) => x.label).join(", ")}` },
-    { item: `Cross-sell (${B.crossSell.title})`, rule: "Same gate + account owner approval", status: !passes ? "blocked" : approval?.status === "approved" ? "resumes" : "waiting", detail: !passes ? `Still blocked: ${failing.join(", ")}` : approval?.status === "approved" ? "Approved by the account owner — opportunity active again." : `Gate passed — waiting for ${B.accountOwner}'s approval (in Approvals).` },
+    { item: `Cross-sell (${B.crossSell.title})`, rule: "Same gate + account owner approval", status: !passes ? "blocked" : approval?.status === "approved" ? "resumes" : "waiting", detail: !passes ? `Still blocked: ${failing.join(", ")}` : approval?.status === "approved" ? `Gate passed and ${B.accountOwner} (account owner) approved — opportunity active again.` : `Gate passed — waiting for ${B.accountOwner}'s approval (in Approvals).` },
     { item: "Care renewal", rule: "After the fix is confirmed, the senior manager offers renewal with the goodwill extension", status: fixed ? "offered" : "waiting", detail: fixed ? `Fix confirmed — ${B.seniorManager} offers renewal with Care +3 months free${goodwill ? ` (approval ${goodwill.status})` : ""}.` : "Waiting for the fix." },
     { item: "Referral ask", rule: "Only once she scores as a promoter again (CSAT ≥ 4/5)", status: (c.lastCsat ?? 0) >= 4 && !c.serviceHold ? "resumes" : "blocked", detail: (c.lastCsat ?? 0) >= 4 ? (c.serviceHold ? "Promoter, but the hold is still on." : "Promoter again — referral ask allowed.") : `CSAT ${c.lastCsat ?? "—"}/5 — not a promoter.` },
   ];
 }
 
 /** Fast-forward 14 days after the fix with the CSAT the class chooses; shows each paused item resuming or staying blocked. */
-export async function fastForwardB(csat: number, by: string) {
+export function fastForwardB(csat: number, by: string) {
+  return withLock("B", () => doFastForwardB(csat, by));
+}
+
+async function doFastForwardB(csat: number, by: string) {
   if (!Number.isInteger(csat) || csat < 1 || csat > 5) throw new Error("CSAT must be 1–5.");
   const st = await scenarioState("B");
   if (st.done < st.total) throw new Error("Run Scenario B to the end first.");
   const c = await ritu();
   const now = new Date(st.base!.getTime() + 15 * DAY + 12 * HOUR);
   const ctx = await partbCtx(now);
-  const [t] = await db.select().from(schema.tickets).where(and(eq(schema.tickets.customerId, c.id), eq(schema.tickets.category, "lock_malfunction")));
+  const t = await ticketB();
   // The answer to the survey, and usage recovering (or not) over the fortnight.
   const usage = csat >= 4 ? -5 : csat === 3 ? -25 : -40;
   await db.update(schema.tickets).set({ csat }).where(eq(schema.tickets.id, t.id));
@@ -731,11 +787,15 @@ export async function fastForwardB(csat: number, by: string) {
   if (rows0[1].status === "waiting") {
     const [exists] = await db.select().from(schema.approvals).where(and(eq(schema.approvals.customerId, c.id), eq(schema.approvals.kind, "cross_sell_resume")));
     if (!exists) await requestApproval(ctx, { key: "S5", customerId: c.id, team: "sales", kind: "cross_sell_resume", title: `Resume cross-sell for ${c.name}?`, detail: `Health ${h.score}/100, CSAT ${csat}/5, 14 days without a complaint, hold lifted.`, recommendation: `${B.accountOwner}: approve to reopen the smart-lighting opportunity.` });
+    // Within the 14 days the account owner reviews the gate result and approves (the human checkpoint).
+    await db.update(schema.approvals).set({ status: "approved", decidedBy: `${B.accountOwner} (account owner)`, decidedAt: now }).where(and(eq(schema.approvals.customerId, c.id), eq(schema.approvals.kind, "cross_sell_resume"), eq(schema.approvals.status, "pending")));
+    await db.update(schema.deals).set({ holdStatus: null }).where(eq(schema.deals.customerId, c.id));
   }
   const rows = await resumeRules(now);
   for (const r of rows) await recordRun(ctx, { key: r.item.startsWith("Smart") ? "M3" : r.item.startsWith("Cross") ? "S5" : r.item.startsWith("Care") ? "V5" : "V4", customerId: c.id, trigger: "Fast-forward 14 days after the fix", conditions: [{ label: r.rule, passed: r.status === "resumes" || r.status === "offered", value: r.status }], actions: [r.detail], outcome: r.status === "resumes" || r.status === "offered" ? "executed" : "suppressed" });
   const ff: FastForward = { csat, health: h.score, rows };
   await setSetting("partb_B_ff", JSON.stringify(ff));
+  await db.delete(schema.partbSteps).where(and(eq(schema.partbSteps.scenario, "B"), eq(schema.partbSteps.step, STEP_COUNT.B + 1)));
   await db.insert(schema.partbSteps).values({
     scenario: "B", step: STEP_COUNT.B + 1, at: now, title: `+14 days · post-fix CSAT ${csat}/5 → health ${h.score}`, event: `${by} fast-forwards 14 days. Ritu answered the survey with ${csat}/5; app usage ${usage}% vs before.`,
     analytics: `Health ${h.score}/100 — ${h.reasons.join(" · ") || "no penalties"}`, rule: "Resume rules (health gate + hold + CSAT + quiet period)", codes: ["V5", "M3", "S5"],

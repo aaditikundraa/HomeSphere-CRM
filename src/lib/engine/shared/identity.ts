@@ -257,8 +257,9 @@ export async function undoMerge(ctx: Ctx, logId: number, by: string) {
 export async function decideReview(ctx: Ctx, reviewId: number, approve: boolean, by: string) {
   const [r] = await db.select().from(schema.mergeReviews).where(eq(schema.mergeReviews.id, reviewId));
   if (!r) throw new Error("Review not found");
-  if (r.status !== "pending") throw new Error("This review was already decided");
-  await db.update(schema.mergeReviews).set({ status: approve ? "approved" : "rejected", decidedBy: by, decidedAt: ctx.now }).where(eq(schema.mergeReviews.id, reviewId));
+  // Atomic: only the first decision counts, so a double-click is harmless (returns null instead of an error).
+  const claimed = await db.update(schema.mergeReviews).set({ status: approve ? "approved" : "rejected", decidedBy: by, decidedAt: ctx.now }).where(and(eq(schema.mergeReviews.id, reviewId), eq(schema.mergeReviews.status, "pending"))).returning({ id: schema.mergeReviews.id });
+  if (!claimed.length) return null;
   if (approve) return mergeCustomers(ctx, r.survivorId, r.candidateId, `${r.evidence} — approved by ${by}`, by);
-  return null;
+  return 0;
 }

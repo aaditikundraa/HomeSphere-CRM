@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { PendingButton } from "@/components/PendingButton";
 import { desc, inArray } from "drizzle-orm";
 import { db, schema } from "@/db";
 import { requireSession } from "@/lib/auth";
@@ -60,8 +61,8 @@ export default async function MergeReviewPage() {
             </div>
             {r.status === "pending" && admin && (
               <div className="flex gap-2 border-t border-line px-5 py-3">
-                <form action={decideMergeReviewAction}><input type="hidden" name="id" value={r.id} /><input type="hidden" name="decision" value="approve" /><button className="btn-primary btn-sm">Approve merge</button></form>
-                <form action={decideMergeReviewAction}><input type="hidden" name="id" value={r.id} /><input type="hidden" name="decision" value="reject" /><button className="btn-secondary btn-sm">Reject — different people</button></form>
+                <form action={decideMergeReviewAction}><input type="hidden" name="id" value={r.id} /><input type="hidden" name="decision" value="approve" /><PendingButton className="btn-primary btn-sm" label="Approve merge" pendingLabel="Merging…" /></form>
+                <form action={decideMergeReviewAction}><input type="hidden" name="id" value={r.id} /><input type="hidden" name="decision" value="reject" /><PendingButton className="btn-secondary btn-sm" label="Reject — different people" pendingLabel="Saving…" /></form>
               </div>
             )}
           </Card>
@@ -85,7 +86,7 @@ export default async function MergeReviewPage() {
                   {l.undoneAt ? (
                     <Chip tone="slate">undone {fmtDate(l.undoneAt, true)} · {l.undoneBy}</Chip>
                   ) : admin ? (
-                    <form action={undoMergeAction}><input type="hidden" name="id" value={l.id} /><button className="btn-secondary btn-sm">Undo</button></form>
+                    <form action={undoMergeAction}><input type="hidden" name="id" value={l.id} /><PendingButton className="btn-secondary btn-sm" label="Undo" pendingLabel="Undoing…" /></form>
                   ) : null}
                 </div>
                 <div className="mt-1 text-xs text-muted">{fmtDate(l.createdAt, true)} · {l.rule} · by {l.mergedBy}{moved ? ` · moved ${moved}` : ""}</div>

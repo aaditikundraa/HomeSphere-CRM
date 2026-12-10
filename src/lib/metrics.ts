@@ -403,13 +403,20 @@ export async function runComparison(): Promise<Comparison> {
   const { runComparisonPass } = await import("./compareWorkload");
   const t0 = Date.now();
   const measured: Partial<Record<Mode, RawMetrics>> = {};
+  // Slide 2 compares Before with Part 1, so both passes run with the Part 2 engines off; the tab in use is restored after.
+  const [prevMode] = await db.select().from(schema.settings).where(eq(schema.settings.key, "mode"));
+  const [prevPartB] = await db.select().from(schema.settings).where(eq(schema.settings.key, "part_b"));
   for (const mode of ["legacy", "onesphere"] as const) {
     await resetAndSeed({ includeUsers: false });
     clearFlagCache();
     await setSetting("mode", mode);
+    await setSetting("part_b", "off");
     await withBatch(() => runComparisonPass());
     measured[mode] = await computeRaw(mode);
   }
+  await setSetting("mode", prevMode?.value ?? "onesphere");
+  await setSetting("part_b", prevPartB?.value ?? "on");
+  clearFlagCache();
   const result: Comparison = { legacy: measured.legacy!, onesphere: measured.onesphere!, ranAt: new Date().toISOString(), seconds: Math.round((Date.now() - t0) / 100) / 10 };
   await setSetting("metrics_compare", JSON.stringify(result));
   return result;

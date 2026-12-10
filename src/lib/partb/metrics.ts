@@ -20,11 +20,27 @@ export type PartBMetrics = {
   dupRateAfter: number;
   blocked: { key: string; label: string; n: number }[];
   blockedTotal: number;
-  holdResponse: { n: number; avgMin: number | null; withinSla: number };
-  gate: { pass: number; total: number; rate: number };
+  /** Real P1 tickets only, created → first response. Unanswered P1s are excluded and counted separately. */
+  holdResponse: { n: number; avgMin: number | null; withinSla: number; unanswered: number };
+  /** scored = customers with a health score; when 0 the daily job has not run yet. */
+  gate: { pass: number; total: number; scored: number; rate: number };
 };
 
 export async function partBMetrics(): Promise<PartBMetrics> {
+  const m = await measure();
+  if (m.gate.total > 0 && m.gate.scored === 0) {
+    // A database seeded before Part 2 has no health scores: run the first scoring once, as the daily job would.
+    const { getCtx } = await import("@/lib/core");
+    const { backfillHealth } = await import("@/lib/partb/seed");
+    const now = (await getCtx()).now;
+    await pool.query("update devices set last_seen_at = $1 where status = 'online'", [now]); // today's telemetry roll-up
+    await backfillHealth(now);
+    return measure();
+  }
+  return m;
+}
+
+async function measure(): Promise<PartBMetrics> {
   const q = async <T,>(sql: string) => (await pool.query(sql)).rows as T[];
   // A record is a duplicate when another record shares its mobile or email (blank values ignored).
   const dupSql = (where: string) => `
@@ -36,12 +52,15 @@ export async function partBMetrics(): Promise<PartBMetrics> {
     q<{ n: number }>(dupSql("c.merged_into_id is null")),
     q<{ n: number }>(dupSql("true")),
     q<{ note: string | null }>(`select status_note as note from communications where status = 'blocked'`),
-    q<{ n: number; avg: number | null; within: number }>(`select count(*)::int as n, avg(extract(epoch from (first_response_at - created_at)) / 60)::float as avg,
-        count(*) filter (where first_response_at - created_at <= interval '15 minutes')::int as within
-        from tickets where first_response_at is not null and (status = 'escalated' or priority = 'P1' or escalation_level > 0)`),
-    q<{ pass: number; total: number }>(`select count(*) filter (where not c.service_hold and coalesce(c.last_csat, 0) >= 4 and coalesce(c.health, 0) >= ${HEALTH_GATE_MIN}
-        and not coalesce(c.health_stale, false) and not exists (select 1 from tickets t where t.customer_id = c.id and t.status in ('open','in_progress','escalated')))::int as pass,
-        count(*)::int as total from customers c where c.status = 'customer' and c.merged_into_id is null`),
+    q<{ n: number; avg: number | null; within: number; unanswered: number }>(`select count(*) filter (where first_response_at is not null)::int as n,
+        avg(extract(epoch from (first_response_at - created_at)) / 60) filter (where first_response_at is not null)::float as avg,
+        count(*) filter (where first_response_at is not null and first_response_at - created_at <= interval '15 minutes')::int as within,
+        count(*) filter (where first_response_at is null)::int as unanswered
+        from tickets where priority = 'P1'`),
+    // Same rule as passesHealthGate(): no open ticket, no hold, CSAT ≥ 4/5 or not yet surveyed, health ≥ 60 and fresh.
+    q<{ pass: number; total: number; scored: number }>(`select count(*) filter (where c.health is not null and not c.service_hold and (c.last_csat is null or c.last_csat >= 4) and c.health >= ${HEALTH_GATE_MIN}
+        and not c.health_stale and not exists (select 1 from tickets t where t.customer_id = c.id and t.status in ('open','in_progress','escalated')))::int as pass,
+        count(*)::int as total, count(c.health)::int as scored from customers c where c.status = 'customer' and c.merged_into_id is null`),
   ]);
   // "Before merge": every absorbed record was a duplicate, plus those still duplicated today.
   const duplicatesBefore = Math.max(dupAllActive.n, tot.merged + dupActive.n);
@@ -58,7 +77,7 @@ export async function partBMetrics(): Promise<PartBMetrics> {
     dupRateAfter: tot.active ? dupActive.n / tot.active : 0,
     blocked,
     blockedTotal: blockedRows.length,
-    holdResponse: { n: hold.n, avgMin: hold.avg == null ? null : Math.round(hold.avg * 10) / 10, withinSla: hold.within },
-    gate: { pass: gate.pass, total: gate.total, rate: gate.total ? gate.pass / gate.total : 0 },
+    holdResponse: { n: hold.n, avgMin: hold.avg == null ? null : Math.round(hold.avg * 10) / 10, withinSla: hold.within, unanswered: hold.unanswered },
+    gate: { pass: gate.pass, total: gate.total, scored: gate.scored, rate: gate.scored ? gate.pass / gate.scored : 0 },
   };
 }

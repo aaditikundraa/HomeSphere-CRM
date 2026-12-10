@@ -3,6 +3,7 @@ import { requireSession } from "@/lib/auth";
 import { SCENARIO_A, SCENARIO_B } from "@/lib/partb/fixtures";
 import { resumeRules, scenarioPeople, scenarioState, timeline, type ScenarioKey } from "@/lib/partb/scenarios";
 import { AutomationTag, Card, Chip, PageHeader } from "@/components/ui";
+import { PendingButton } from "@/components/PendingButton";
 import { partbFastForwardAction, partbScenarioAction } from "../../../actions";
 
 export const dynamic = "force-dynamic";
@@ -42,6 +43,7 @@ const PEOPLE_B = [
 ];
 
 const STATUS_TONE = { resumes: "green", offered: "teal", waiting: "amber", blocked: "red" } as const;
+const STATUS_LABEL = { resumes: "resumed", offered: "offered", waiting: "waiting", blocked: "blocked" } as const;
 
 export default async function ScenariosPage({ searchParams }: { searchParams: Promise<{ s?: string }> }) {
   const session = await requireSession();
@@ -52,11 +54,11 @@ export default async function ScenariosPage({ searchParams }: { searchParams: Pr
   const complete = st.done >= st.total;
   const main = people.find((p) => (s === "A" ? p.key === "scenario-a-lead" : p.key === "scenario-b"));
 
-  const Btn = ({ op, label, primary }: { op: string; label: string; primary?: boolean }) => (
+  const Btn = ({ op, label, pending, primary }: { op: string; label: string; pending: string; primary?: boolean }) => (
     <form action={partbScenarioAction}>
       <input type="hidden" name="s" value={s} />
       <input type="hidden" name="op" value={op} />
-      <button className={primary ? "btn-primary btn-sm" : "btn-secondary btn-sm"} disabled={!admin}>{label}</button>
+      <PendingButton className={primary ? "btn-primary btn-sm" : "btn-secondary btn-sm"} disabled={!admin} label={label} pendingLabel={pending} />
     </form>
   );
 
@@ -69,9 +71,9 @@ export default async function ScenariosPage({ searchParams }: { searchParams: Pr
             <Link key={k} href={`?s=${k}`} role="tab" aria-selected={k === s} className={`rounded-lg px-4 py-1.5 ${k === s ? "bg-brand-teal-dark text-white shadow" : "text-muted hover:text-ink"}`}>Scenario {k}</Link>
           ))}
         </div>
-        <Btn op="reset" label={`Run Scenario ${s}`} primary />
-        <Btn op="next" label="Next step" />
-        <Btn op="all" label="Run all" />
+        <Btn op="reset" label={`Run Scenario ${s}`} pending="Resetting…" primary />
+        <Btn op="next" label="Next step" pending="Running step…" />
+        <Btn op="all" label="Run all" pending={`Running all ${st.total} steps…`} />
         <span className="text-sm text-muted" data-testid="progress">Step {st.done} of {st.total}</span>
         {main && <Link href={`/customers/${main.id}`} className="text-xs font-semibold text-brand-teal-dark hover:underline">Open {main.hsId} →</Link>}
         {!admin && <span className="text-xs text-muted">Manager login runs the scenarios.</span>}
@@ -128,7 +130,7 @@ export default async function ScenariosPage({ searchParams }: { searchParams: Pr
                     <tr key={r.item} className="border-t border-line align-top">
                       <td className="px-5 py-2.5 font-medium">{r.item}</td>
                       <td className="py-2.5 pr-4 text-xs">{r.rule}</td>
-                      <td className="py-2.5 pr-5"><Chip tone={STATUS_TONE[r.status]}>{r.status}</Chip><div className="mt-1 text-xs text-muted">{r.detail}</div></td>
+                      <td className="py-2.5 pr-5"><Chip tone={STATUS_TONE[r.status]}>{STATUS_LABEL[r.status]}</Chip><div className="mt-1 text-xs text-muted">{r.detail}</div></td>
                     </tr>
                   ))}
                 </tbody>
@@ -141,7 +143,7 @@ export default async function ScenariosPage({ searchParams }: { searchParams: Pr
                 <span className="font-semibold">Fast-forward 14 days.</span>
                 <label htmlFor="csat">Post-fix CSAT Ritu gives:</label>
                 <select id="csat" name="csat" defaultValue={st.ff?.csat ?? 5} className="input w-auto py-1">{[1, 2, 3, 4, 5].map((n) => <option key={n} value={n}>{n}/5</option>)}</select>
-                <button className="btn-primary btn-sm" disabled={!admin}>Fast-forward 14 days</button>
+                <PendingButton className="btn-primary btn-sm" disabled={!admin} label="Fast-forward 14 days" pendingLabel="Fast-forwarding…" />
                 <span className="text-xs text-muted">Try 5, then Run all and try 2.</span>
               </form>
             )}

@@ -7,6 +7,8 @@ import {
   timestamp,
   jsonb,
   doublePrecision,
+  index,
+  uniqueIndex,
 } from "drizzle-orm/pg-core";
 
 export type Team = "marketing" | "sales" | "service" | "manager";
@@ -519,4 +521,4 @@ export const partbSteps = pgTable("partb_steps", {
   sent: jsonb("sent").$type<TimelineMsg[]>().notNull().default([]),
   blocked: jsonb("blocked").$type<TimelineMsg[]>().notNull().default([]),
   createdAt: timestamp("created_at").notNull(),
-});
+}, (t) => [uniqueIndex("partb_steps_scenario_step_uq").on(t.scenario, t.step)]);

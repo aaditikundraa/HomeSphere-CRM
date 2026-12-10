@@ -60,7 +60,7 @@ export async function ensurePartB(now = new Date()) {
 }
 
 /** First health score for customers that have none yet, so the gate has something to read before the first daily run. */
-async function backfillHealth(now: Date) {
+export async function backfillHealth(now: Date) {
   const cs = await db.select().from(schema.customers).where(and(eq(schema.customers.status, "customer"), isNull(schema.customers.health)));
   if (!cs.length) return;
   const ids = cs.map((c) => c.id);

@@ -24,7 +24,7 @@ import {
 export type ScenarioResult = { message: string; link?: string };
 
 async function customerByName(name: string) {
-  const [c] = await db.select().from(schema.customers).where(eq(schema.customers.name, name));
+  const [c] = await db.select().from(schema.customers).where(eq(schema.customers.name, name)).orderBy(schema.customers.id).limit(1);
   if (!c) throw new Error(`Demo customer "${name}" not found — reset demo data first.`);
   return c;
 }

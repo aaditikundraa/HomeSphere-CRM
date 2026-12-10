@@ -10,11 +10,11 @@ export function FlashFromUrl() {
   const path = usePathname();
   const flash = params.get("flash");
   const err = params.get("err");
-  const [shown, setShown] = useState<{ msg: string; err: boolean } | null>(null);
+  const [shown, setShown] = useState<{ msg: string; err: boolean; path: string } | null>(null);
 
   useEffect(() => {
     if (flash || err) {
-      setShown({ msg: (err ?? flash)!, err: Boolean(err) });
+      setShown({ msg: (err ?? flash)!, err: Boolean(err), path });
       // Drop only flash/err; keep the page's own query (e.g. ?s=B, ?stage=service).
       const rest = new URLSearchParams(params.toString());
       rest.delete("flash");
@@ -28,7 +28,13 @@ export function FlashFromUrl() {
     }
   }, [flash, err, path, router, params]);
 
-  if (!shown) return null;
+  // Leaving the page clears the message for good (it must not come back on return).
+  useEffect(() => {
+    setShown((cur) => (cur && cur.path !== path ? null : cur));
+  }, [path]);
+
+  // Scoped to the page that set it: the layout stays mounted across navigation, so hide it elsewhere.
+  if (!shown || shown.path !== path) return null;
   return (
     <div className={`animate-slidein mb-5 flex items-start gap-3 rounded-xl border px-4 py-3 text-sm ${shown.err ? "border-red-200 bg-red-50 text-red-800" : "border-emerald-200 bg-emerald-50 text-emerald-900"}`}>
       <span>{shown.err ? "⚠️" : "✅"}</span>
