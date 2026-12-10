@@ -35,5 +35,15 @@ export const pool: Pool = new Proxy(Object.create(Pool.prototype) as Pool, {
     return typeof v === "function" ? v.bind(p) : v;
   },
 });
-export const db = drizzle(pool, { schema });
+type DB = ReturnType<typeof drizzle<typeof schema>>;
+const gd = globalThis as unknown as { __hsDb?: DB };
+const realDb = () => gd.__hsDb ?? (gd.__hsDb = drizzle(realPool(), { schema }));
+// Also created on first use: drizzle() inspects its client as soon as it is called.
+export const db: DB = new Proxy({} as DB, {
+  get(_t, prop) {
+    const d = realDb();
+    const v = Reflect.get(d, prop, d);
+    return typeof v === "function" ? v.bind(d) : v;
+  },
+});
 export { schema };
